@@ -56,14 +56,16 @@ void main() async {
       db.writeSink = StoreWriteSink(BrokerTransport(socketPath: storeSocket));
       stderr.writeln('[screenguard-daemon] storage writer: digiwelld-store');
     }
-    db.init();  // Initialize once here; tracker.run() calls init() too — guard below
+    // Both this entrypoint and tracker.run() call init(); DatabaseService
+    // makes the second call a no-op.
+    db.init();
     // Start of a daemon lifetime is a real transition: pair it with
     // daemon.stop so a crash can be told apart from a clean restart.
     db.recordEvent(DatabaseService.evDaemonStart);
 
     final resolver = AppResolver();
     resolver.init();
-    // The broker sets SCREENGUARD_SESSION_SOCKET when it supervises the C
+    // digiwelld sets SCREENGUARD_SESSION_SOCKET when it supervises the C
     // session worker. Without it the tracker uses the local Dart journal, so
     // an older install keeps working unchanged.
     final sessionMemory =
@@ -76,9 +78,10 @@ void main() async {
       sessionMemory: sessionMemory,
     );
 
-    // The broker's backend. The broker owns the world-facing socket, the uid
-    // check, the routing table and the storage lock; this server only answers
-    // on the private path inside the runtime directory.
+    // The private backend digiwelld routes to. digiwelld owns the
+    // world-facing socket, the uid check, the routing table and the storage
+    // lock; this server only answers on the private path inside the runtime
+    // directory.
     final api = ScreenGuardApi.forDaemon(db: db, tracker: tracker);
     final server = DaemonServer(dispatch: api.dispatch!);
 
