@@ -77,6 +77,14 @@ daemon_pids() { # $1 = DAEMON_BIN, $2 = bin-symlink path
       echo "$pid"
       continue
     fi
+    # digiwelld's own argv carries the daemon path (`--daemon <path>`), so
+    # the argv match below would report the supervisor as a daemon. Killing
+    # it here bypasses systemd, and Restart=always immediately brings the
+    # whole stack back — the install then fails its "daemon is stopped"
+    # check. The supervisor family is never the daemon we are looking for.
+    if [ -n "$exe" ]; then
+      case "${exe##*/}" in digiwelld*) continue ;; esac
+    fi
     # The cmdline can disappear between readdir and this open (a dying
     # process); bail silently instead of printing an open error per race.
     [ -r "$d/cmdline" ] || continue
@@ -172,12 +180,20 @@ if [ "${SG_INSTALL_DETACHED:-0}" != "1" ] \
   RESULT_FILE="${XDG_RUNTIME_DIR}/screenguard-install-result"
   rm -f "$RESULT_FILE"
   mapfile -t DETACH_ENV < <(forward_env_args)
+  # Resolve this script to an absolute path before handing it to systemd-run.
+  # A transient service does not inherit our working directory, so the common
+  # `./install.sh` invocation would make the child look for ./install.sh in
+  # / (status 127). --working-directory keeps the child's cwd identical to
+  # ours for anything else that is relative.
+  SELF="$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
+  wrap_rc=0
   systemd-run --user --quiet --wait --collect \
     -E "SG_INSTALL_DETACHED=1" \
     -E "SG_INSTALL_RESULT=$RESULT_FILE" \
     "${DETACH_ENV[@]}" \
-    --unit="screenguard-install-$$.service" bash "$0" "${ORIG_ARGS[@]}" >/dev/null 2>&1
-  wrap_rc=$?
+    --unit="screenguard-install-$$.service" \
+    --working-directory="$PWD" \
+    bash "$SELF" "${ORIG_ARGS[@]}" >/dev/null 2>&1 || wrap_rc=$?
   if [ -f "$RESULT_FILE" ]; then
     cat "$RESULT_FILE"
     inner_rc="$(sed -n 's/^SG_INSTALL_EXITCODE=//p' "$RESULT_FILE" | tail -n 1)"
@@ -194,7 +210,8 @@ if [ "${SG_INSTALL_DETACHED:-0}" = "1" ]; then
   # exit code for the wrapper to relay.
   RESULT_FILE="${SG_INSTALL_RESULT:-${XDG_RUNTIME_DIR:-/tmp}/screenguard-install-result}"
   exec >"$RESULT_FILE" 2>&1
-  trap 'echo; echo "SG_INSTALL_EXITCODE=$?"' EXIT
+  # Capture the status first: `echo` would reset $? to 0 before it is read.
+  trap 'rc=$?; echo; echo "SG_INSTALL_EXITCODE=$rc"' EXIT
 fi
 
 APP_DIR="$PREFIX/opt/screenguard"
@@ -363,9 +380,21 @@ fi
 # all of these; the steps below make it certain.
 if command -v systemctl >/dev/null 2>&1; then
   if [ "$SYSTEM" -eq 1 ]; then
-    systemctl stop digiwelld.service screenguard-broker.service screenguard.service 2>/dev/null || true
+    SYSTEMCTL=(systemctl)
   else
-    systemctl --user stop digiwelld.service screenguard-broker.service screenguard.service 2>/dev/null || true
+    SYSTEMCTL=(systemctl --user)
+  fi
+  "${SYSTEMCTL[@]}" stop digiwelld.service screenguard-broker.service screenguard.service 2>/dev/null || true
+  # The sweep above kills digiwelld directly, so systemd may already have a
+  # Restart=always job queued. A stop racing that job can be swallowed;
+  # wait for the unit to settle and stop it once more if it came back.
+  for _i in 1 2 3 4 5 6 7 8 9 10; do
+    "${SYSTEMCTL[@]}" is-active --quiet digiwelld.service || break
+    sleep 0.5
+  done
+  if "${SYSTEMCTL[@]}" is-active --quiet digiwelld.service; then
+    "${SYSTEMCTL[@]}" stop digiwelld.service 2>/dev/null || true
+    sleep 1
   fi
 fi
 if [ "$DAEMON_WAS_RUNNING" -eq 1 ]; then
