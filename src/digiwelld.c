@@ -976,8 +976,9 @@ int main(int argc, char **argv) {
     }
 
     /* The usage worker is a read-only read model: it opens the same SQLite
-     * file the daemon writes, never writes itself, and binds RUNTIME/usage.sock.
-     * It inherits XDG_DATA_HOME/HOME, so it resolves the same database path. */
+     * file digiwelld-store writes, never writes itself, and binds
+     * RUNTIME/usage.sock. It inherits XDG_DATA_HOME/HOME, so it resolves the
+     * same database path. */
     if (!g_no_spawn && usage_worker && access(usage_worker, X_OK) == 0) {
         g_usage.path = usage_worker;
         g_usage.argv[0] = (char *)usage_worker;

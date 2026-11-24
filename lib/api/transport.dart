@@ -7,8 +7,8 @@ import 'wire.dart';
 
 /// Anything that can answer a `<domain> <method> <json>` request.
 ///
-/// The daemon answers in-process. The GUI answers through the native broker,
-/// which owns the socket, the uid check and the routing table. Both paths use
+/// The daemon answers in-process. The GUI answers through digiwelld, which
+/// owns the socket, the uid check and the routing table. Both paths use
 /// the same [ScreenGuardDispatch], so a method cannot behave differently
 /// depending on which side of the boundary it was called from.
 abstract class Transport {
@@ -24,7 +24,7 @@ class TransportException implements Exception {
 }
 
 /// `/run/user/<uid>` when the session provides it, else a per-uid directory
-/// under /tmp. The broker uses the exact same rule, so both sides agree.
+/// under /tmp. digiwelld uses the exact same rule, so both sides agree.
 String runtimeDirectory() {
   final env = Platform.environment['XDG_RUNTIME_DIR'];
   if (env != null && env.isNotEmpty) return '$env/screenguard';
@@ -44,7 +44,7 @@ String brokerSocketPath() => '${runtimeDirectory()}/control.sock';
 String daemonSocketPath() => '${runtimeDirectory()}/daemon.sock';
 
 /// Answers requests by calling the dispatch table directly. Used by the
-/// daemon, and by the GUI only as a fallback when no broker is running.
+/// daemon, and by the GUI only as a fallback when no digiwelld is running.
 class InProcessTransport implements Transport {
   InProcessTransport(this.dispatch);
   final ScreenGuardDispatch dispatch;
@@ -60,7 +60,7 @@ class InProcessTransport implements Transport {
 }
 
 /// Answers requests by opening the dispatch table on first use. The GUI uses
-/// this so it does not touch SQLite at all while the broker is serving it.
+/// this so it does not touch SQLite at all while digiwelld is serving it.
 class LocalTransport implements Transport {
   LocalTransport(this._open);
 
@@ -94,7 +94,7 @@ class BrokerTransport implements Transport {
     try {
       socket = SyncUnixSocket.connect(socketPath);
     } on SyncSocketException catch (e) {
-      // The broker socket itself is not there. Distinct from "the broker is
+      // The control socket itself is not there. Distinct from "digiwelld is
       // up but the daemon is down": only this one may be bypassed.
       throw TransportException(
         isUnreachableErrno(e.errno) ? 'broker-unreachable' : 'broker-connect-failed',

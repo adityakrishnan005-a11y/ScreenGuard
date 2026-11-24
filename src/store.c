@@ -285,9 +285,9 @@ static int db_open(void) {
     return 0;
 }
 
-/* 1 = ready, 0 = database exists but the Dart daemon has not created the
- * schema yet (normal on a first boot), -1 = cannot open the file at all.
- * The distinction matters: the first case heals by itself. */
+/* 1 = ready, 0 = the file opened but the expected tables are not there,
+ * -1 = cannot open the file at all. The first case heals on the next
+ * request once ensure_schema() has run. */
 static int db_ready(void) {
     if (db_open() != 0) return -1;
     long long n = 0;

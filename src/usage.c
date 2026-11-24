@@ -9,20 +9,21 @@
  *
  * What it deliberately does NOT do:
  *
- *   * write SQLite                    -> Dart daemon (until digiwelld-store)
+ *   * write SQLite                    -> digiwelld-store (single writer)
  *   * observe windows or idle time    -> Dart tracker
  *   * apply limits or kill apps       -> digiwelld-enforce
  *   * mutate settings or policies     -> digiwelld-policy
  *
- * Ownership boundary during the migration:
+ * Ownership boundary:
  *
  *   digiwelld-usage   owns the usage read model (RUNTIME/usage.sock)
- *   Dart daemon       owns observation and every SQLite write
+ *   Dart daemon       owns observation
+ *   digiwelld-store   owns every SQLite write
  *
  * The connection is opened READWRITE only because SQLite needs it for WAL
  * housekeeping; PRAGMA query_only=ON makes a write impossible by construction.
- * When digiwelld-store lands, this file swaps its one db_* layer for that
- * worker's socket and the SQL moves with the store.
+ * Reads stay here (through the store's schema), so the usage domain never
+ * needs to hop through another socket.
  *
  * Protocol (same envelope as digiwelld and digiwelld-session):
  *
@@ -321,7 +322,7 @@ static int db_open(void) {
     return 0;
 }
 
-/* 1 = ready, 0 = database exists but the Dart daemon has not created the
+/* 1 = ready, 0 = database exists but digiwelld-store has not created the
  * schema yet (normal on a first boot), -1 = cannot open the file at all.
  * The distinction matters: the first case heals by itself. */
 static int db_ready(void) {
@@ -1526,8 +1527,9 @@ static void serve_usage(int fd, const char *method, const char *payload) {
         return;
     }
     if (ready == 0) {
-        /* A first boot before the daemon creates the schema is not a crash:
-         * every later request re-checks, so the worker heals by itself. */
+        /* A first boot before digiwelld-store creates the schema is not a
+         * crash: every later request re-checks, so the worker heals by
+         * itself. */
         reply(fd, "err database-not-ready");
         return;
     }
@@ -1655,7 +1657,7 @@ static void usage(const char *prog) {
         "  -h, --help      this text\n"
         "\n"
         "The worker is a read-only read model: PRAGMA query_only=ON is set at\n"
-        "open time. All writes stay with the Dart daemon until digiwelld-store.\n",
+        "open time. All writes go through digiwelld-store, the single writer.\n",
         prog);
 }
 
@@ -1782,7 +1784,7 @@ int main(int argc, char **argv) {
     g_started_at = time(NULL);
     logmsg("listening on %s (mode %04o), db=%s", g_socket_path, SOCK_MODE,
            g_db_path);
-    logmsg("read-only read model; SQLite writes stay with the Dart daemon");
+    logmsg("read-only read model; SQLite writes go through digiwelld-store");
 
     while (!g_stop) {
         struct pollfd pfd = { .fd = g_listen_fd, .events = POLLIN, .revents = 0 };

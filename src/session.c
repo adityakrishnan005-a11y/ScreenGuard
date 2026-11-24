@@ -12,15 +12,16 @@
  *   * write SQLite                      -> digiwelld-store (single writer)
  *   * enforce limits                    -> digiwelld-enforce
  *
- * Ownership boundary during the migration:
+ * Ownership boundary:
  *
  *   digiwelld-session   owns the journal + recovery decision
- *   Dart tracker        owns the observation loop and SQLite writes
+ *   Dart tracker        owns the observation loop
+ *   digiwelld-store     owns the SQLite session rows
  *
  * The caller tells the worker when a database session was opened, when it was
  * closed, and when the last poll happened. The worker persists that fact and
  * reports what happened at the next startup. That keeps the state contract
- * stable when SQLite moves behind digiwelld-store.
+ * stable while SQLite lives behind digiwelld-store.
  *
  * On-disk format (identical to lib/services/session_memory.dart):
  *

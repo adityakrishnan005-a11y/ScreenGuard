@@ -22,12 +22,13 @@
  * through digiwelld's routing table. Without that rule two processes could
  * insert the same cycle twice.
  *
- * SQLite boundary during the migration:
+ * SQLite boundary:
  *
  *   digiwelld-policy  owns policy writes (settings, limits, focus tables)
- *   Dart daemon       still owns session/event writes until digiwelld-store
+ *   digiwelld-store   owns session/event writes and creates the schema
  *
- * Both use WAL and a 5s busy timeout, exactly like DatabaseService.init().
+ * Both writers use WAL and a 5s busy timeout, exactly like
+ * DatabaseService.init().
  *
  * Protocol (same envelope as digiwelld, digiwelld-session, digiwelld-usage):
  *
@@ -263,7 +264,7 @@ static int db_open(void) {
         return -1;
     }
     sqlite3_busy_timeout(db, 5000);
-    /* Same pragmas as DatabaseService.init(). WAL lets the daemon keep
+    /* Same pragmas as DatabaseService.init(). WAL lets digiwelld-store keep
      * writing sessions while policy writes here; NORMAL is the same
      * durability choice the app already made. */
     if (sqlite3_exec(db,
@@ -276,7 +277,7 @@ static int db_open(void) {
     return 0;
 }
 
-/* 1 = ready, 0 = database exists but the Dart daemon has not created the
+/* 1 = ready, 0 = database exists but digiwelld-store has not created the
  * schema yet (normal on a first boot), -1 = cannot open the file at all.
  * The distinction matters: the first case heals by itself. */
 static int db_ready(void) {
