@@ -39,8 +39,14 @@ class PolicyApi {
       _t.call('policy', 'isDistractingApp', {'app': app, 'aliases': aliases}) as bool;
 
   /// Mirrors `DatabaseService.startFocusSession`.
-  void startFocusSession(int durationMinutes, {int? totalCycles, int? breakMinutes}) =>
-      _t.call('policy', 'startFocusSession', {'durationMinutes': durationMinutes, 'totalCycles': totalCycles, 'breakMinutes': breakMinutes});
+  void startFocusSession(int durationMinutes,
+          {int? totalCycles, int? breakMinutes, int? profileId}) =>
+      _t.call('policy', 'startFocusSession', {
+        'durationMinutes': durationMinutes,
+        'totalCycles': totalCycles,
+        'breakMinutes': breakMinutes,
+        'profileId': profileId,
+      });
 
   /// Mirrors `DatabaseService.pauseFocusSession`.
   void pauseFocusSession() =>
@@ -189,4 +195,61 @@ class PolicyApi {
   /// Mirrors `DatabaseService.setOvertimeMilestoneIndex`.
   void setOvertimeMilestoneIndex(String dateKey, int index) =>
       _t.call('policy', 'setOvertimeMilestoneIndex', {'dateKey': dateKey, 'index': index});
+
+  // ── Focus profiles ────────────────────────────────────────────────────────
+
+  /// Mirrors `DatabaseService.getFocusProfiles`.
+  List<Map<String, dynamic>> getFocusProfiles() =>
+      (_t.call('policy', 'getFocusProfiles', const {}) as List)
+          .cast<Map<String, dynamic>>();
+
+  /// Mirrors `DatabaseService.getFocusProfile`.
+  Map<String, dynamic>? getFocusProfile(int id) =>
+      _t.call('policy', 'getFocusProfile', {'id': id}) as Map<String, dynamic>?;
+
+  /// Mirrors `DatabaseService.addFocusProfile`.
+  int addFocusProfile(String name, {String icon = 'center_focus_strong'}) =>
+      _t.call('policy', 'addFocusProfile', {'name': name, 'icon': icon}) as int;
+
+  /// Mirrors `DatabaseService.updateFocusProfile`.
+  void updateFocusProfile(
+    int id, {
+    String? name,
+    String? icon,
+    int? durationMinutes,
+    int? customDurationMinutes,
+    int? totalCycles,
+    int? breakMinutes,
+  }) =>
+      _t.call('policy', 'updateFocusProfile', {
+        'id': id,
+        'name': name,
+        'icon': icon,
+        'durationMinutes': durationMinutes,
+        'customDurationMinutes': customDurationMinutes,
+        'totalCycles': totalCycles,
+        'breakMinutes': breakMinutes,
+      });
+
+  /// Mirrors `DatabaseService.deleteFocusProfile`.
+  void deleteFocusProfile(int id) =>
+      _t.call('policy', 'deleteFocusProfile', {'id': id});
+
+  /// Mirrors `DatabaseService.getFocusProfileApps`.
+  Set<String> getFocusProfileApps(int profileId) =>
+      (_t.call('policy', 'getFocusProfileApps', {'profileId': profileId}) as List)
+          .cast<String>()
+          .toSet();
+
+  /// Mirrors `DatabaseService.toggleFocusProfileApp`.
+  void toggleFocusProfileApp(int profileId, String app) => _t.call(
+      'policy', 'toggleFocusProfileApp', {'profileId': profileId, 'app': app});
+
+  /// Mirrors `DatabaseService.getActiveFocusProfileId`.
+  int? getActiveFocusProfileId() =>
+      _t.call('policy', 'getActiveFocusProfileId', const {}) as int?;
+
+  /// Mirrors `DatabaseService.setActiveFocusProfile`.
+  void setActiveFocusProfile(int id) =>
+      _t.call('policy', 'setActiveFocusProfile', {'id': id});
 }

@@ -155,6 +155,16 @@ class ScreenGuardDispatch {
         return db.last30DaysTotalMs();
       case 'sessionDateRange':
         return db.sessionDateRange();
+      case 'totalForRange':
+        return db.totalForRange(_rdt(args, 'from'), _rdt(args, 'to'));
+      case 'dailyTotals':
+        return db.dailyTotals(days: _i(args['days'], 7));
+      case 'perAppForRange':
+        return db.perAppForRange(_rdt(args, 'from'), _rdt(args, 'to'),
+            limit: _i(args['limit'], 10));
+      case 'completedFocusSessionsInRange':
+        return db.completedFocusSessionsInRange(
+            _rdt(args, 'from'), _rdt(args, 'to'));
     }
     throw const DispatchException('unknown-method');
   }
@@ -182,9 +192,16 @@ class ScreenGuardDispatch {
         return db.isDistractingApp(_rs(args, 'app'),
             aliases: _ls(args['aliases']));
       case 'startFocusSession':
+        final profileId = _ni(args['profileId']);
+        if (profileId != null && db.getFocusProfile(profileId) == null) {
+          // Same reason the policy worker reports, so both paths fail the
+          // same way and the blocklist is left untouched.
+          throw const DispatchException('unknown-focus-profile');
+        }
         db.startFocusSession(_ri(args, 'durationMinutes'),
             totalCycles: _ni(args['totalCycles']),
-            breakMinutes: _ni(args['breakMinutes']));
+            breakMinutes: _ni(args['breakMinutes']),
+            profileId: profileId);
         return null;
       case 'pauseFocusSession':
         db.pauseFocusSession();
@@ -282,6 +299,37 @@ class ScreenGuardDispatch {
         return db.getOvertimeMilestoneIndex(_rs(args, 'dateKey'));
       case 'setOvertimeMilestoneIndex':
         db.setOvertimeMilestoneIndex(_rs(args, 'dateKey'), _ri(args, 'index'));
+        return null;
+      case 'getFocusProfiles':
+        return db.getFocusProfiles();
+      case 'getFocusProfile':
+        return db.getFocusProfile(_ri(args, 'id'));
+      case 'addFocusProfile':
+        return db.addFocusProfile(_rs(args, 'name'),
+            icon: _s(args['icon'], 'center_focus_strong'));
+      case 'updateFocusProfile':
+        db.updateFocusProfile(
+          _ri(args, 'id'),
+          name: _ns(args['name']),
+          icon: _ns(args['icon']),
+          durationMinutes: _ni(args['durationMinutes']),
+          customDurationMinutes: _ni(args['customDurationMinutes']),
+          totalCycles: _ni(args['totalCycles']),
+          breakMinutes: _ni(args['breakMinutes']),
+        );
+        return null;
+      case 'deleteFocusProfile':
+        db.deleteFocusProfile(_ri(args, 'id'));
+        return null;
+      case 'getFocusProfileApps':
+        return db.getFocusProfileApps(_ri(args, 'profileId')).toList();
+      case 'toggleFocusProfileApp':
+        db.toggleFocusProfileApp(_ri(args, 'profileId'), _rs(args, 'app'));
+        return null;
+      case 'getActiveFocusProfileId':
+        return db.getActiveFocusProfileId();
+      case 'setActiveFocusProfile':
+        db.setActiveFocusProfile(_ri(args, 'id'));
         return null;
     }
     throw const DispatchException('unknown-method');

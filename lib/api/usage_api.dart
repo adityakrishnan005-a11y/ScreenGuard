@@ -85,4 +85,49 @@ class UsageApi {
   /// Mirrors `DatabaseService.sessionDateRange`.
   List<int>? sessionDateRange() =>
       (_t.call('usage', 'sessionDateRange', const {}) as List?)?.cast<int>();
+
+  /// Mirrors `DatabaseService.totalForRange`.
+  int totalForRange(DateTime from, DateTime to) => _t.call(
+        'usage',
+        'totalForRange',
+        {
+          'from': from.millisecondsSinceEpoch,
+          'to': to.millisecondsSinceEpoch,
+        },
+      ) as int;
+
+  /// Mirrors `DatabaseService.dailyTotals`.
+  List<Map<String, dynamic>> dailyTotals({int days = 7}) => (_t.call(
+        'usage',
+        'dailyTotals',
+        {'days': days},
+      ) as List)
+          .cast<Map<String, dynamic>>();
+
+  /// Mirrors `DatabaseService.perAppForRange`.
+  List<Map<String, dynamic>> perAppForRange(
+    DateTime from,
+    DateTime to, {
+    int limit = 10,
+  }) =>
+      (_t.call(
+        'usage',
+        'perAppForRange',
+        {
+          'from': from.millisecondsSinceEpoch,
+          'to': to.millisecondsSinceEpoch,
+          'limit': limit,
+        },
+      ) as List)
+          .cast<Map<String, dynamic>>();
+
+  /// Mirrors `DatabaseService.completedFocusSessionsInRange`.
+  int completedFocusSessionsInRange(DateTime from, DateTime to) => _t.call(
+        'usage',
+        'completedFocusSessionsInRange',
+        {
+          'from': from.millisecondsSinceEpoch,
+          'to': to.millisecondsSinceEpoch,
+        },
+      ) as int;
 }

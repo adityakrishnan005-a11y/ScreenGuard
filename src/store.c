@@ -836,6 +836,22 @@ static int ensure_schema(void) {
         "CREATE TABLE IF NOT EXISTS distracting_apps ("
         "  app TEXT PRIMARY KEY"
         ");"
+        "CREATE TABLE IF NOT EXISTS focus_profiles ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  name TEXT NOT NULL,"
+        "  icon TEXT NOT NULL DEFAULT 'center_focus_strong',"
+        "  duration_minutes INTEGER NOT NULL DEFAULT 25,"
+        "  custom_duration_minutes INTEGER NOT NULL DEFAULT 25,"
+        "  total_cycles INTEGER NOT NULL DEFAULT 1,"
+        "  break_minutes INTEGER NOT NULL DEFAULT 5,"
+        "  sort_order INTEGER NOT NULL DEFAULT 0,"
+        "  is_default INTEGER NOT NULL DEFAULT 0"
+        ");"
+        "CREATE TABLE IF NOT EXISTS focus_profile_apps ("
+        "  profile_id INTEGER NOT NULL,"
+        "  app TEXT NOT NULL,"
+        "  PRIMARY KEY (profile_id, app)"
+        ");"
         "CREATE TABLE IF NOT EXISTS focus_sessions ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
         "  started_at INTEGER NOT NULL,"
@@ -869,6 +885,7 @@ static int ensure_schema(void) {
     exec_ignore("ALTER TABLE active_focus_state ADD COLUMN total_cycles INTEGER DEFAULT 1;");
     exec_ignore("ALTER TABLE active_focus_state ADD COLUMN is_break INTEGER DEFAULT 0;");
     exec_ignore("ALTER TABLE active_focus_state ADD COLUMN break_duration_minutes INTEGER DEFAULT 5;");
+    exec_ignore("ALTER TABLE active_focus_state ADD COLUMN profile_id INTEGER;");
 
     /* The one-time repairs DatabaseService.init() performs. They are
      * idempotent, so a daemon that also ran them on an older install cannot

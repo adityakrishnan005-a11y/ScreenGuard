@@ -285,9 +285,17 @@ static int db_ready(void) {
     long long n = 0;
     if (scalar_ll("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND "
                   "name IN ('settings','app_limits','distracting_apps',"
-                  "'focus_sessions','active_focus_state');", NULL, 0, &n) != 0)
+                  "'focus_sessions','active_focus_state',"
+                  "'focus_profiles','focus_profile_apps');", NULL, 0, &n) != 0)
         return 0;
-    return n == 5 ? 1 : 0;
+    if (n != 7) return 0;
+    /* The tables alone are not enough: a profile-backed focus start writes
+     * active_focus_state.profile_id. Without the column the write fails
+     * halfway through, so the database is not ready for this worker. */
+    if (scalar_ll("SELECT COUNT(*) FROM pragma_table_info('active_focus_state') "
+                  "WHERE name = 'profile_id';", NULL, 0, &n) != 0)
+        return 0;
+    return n == 1 ? 1 : 0;
 }
 
 static int db_prepare(const char *sql, sqlite3_stmt **st) {
@@ -927,6 +935,8 @@ typedef struct {
     long long is_break;
     int break_dur_null;
     long long break_dur;
+    int profile_null;
+    long long profile_id;
 } focus_state;
 
 static long long fs_paused(const focus_state *s) {
@@ -956,7 +966,8 @@ static int load_focus(focus_state *s) {
     sqlite3_stmt *st = NULL;
     if (db_prepare("SELECT id, end_time_ms, duration_minutes, is_paused, "
                    "remaining_seconds, current_cycle, total_cycles, is_break, "
-                   "break_duration_minutes FROM active_focus_state WHERE id = 1;",
+                   "break_duration_minutes, profile_id FROM active_focus_state "
+                   "WHERE id = 1;",
                    &st) != 0)
         return -1;
     int rc = sqlite3_step(st);
@@ -984,6 +995,8 @@ static int load_focus(focus_state *s) {
     s->is_break = sqlite3_column_int64(st, 7);
     s->break_dur_null = sqlite3_column_type(st, 8) == SQLITE_NULL;
     s->break_dur = sqlite3_column_int64(st, 8);
+    s->profile_null = sqlite3_column_type(st, 9) == SQLITE_NULL;
+    s->profile_id = sqlite3_column_int64(st, 9);
     sqlite3_finalize(st);
     return 1;
 }
@@ -1009,6 +1022,9 @@ static void emit_focus(sbuf *b, const focus_state *s) {
     sb_puts(b, ",\"break_duration_minutes\":");
     if (s->break_dur_null) sb_puts(b, "null");
     else sb_printf(b, "%lld", s->break_dur);
+    sb_puts(b, ",\"profile_id\":");
+    if (s->profile_null) sb_puts(b, "null");
+    else sb_printf(b, "%lld", s->profile_id);
     sb_putc(b, '}');
 }
 
@@ -1103,6 +1119,506 @@ static int reply_string(int fd, const char *value) {
         return -1;
     }
     reply(fd, "ok %s", b.buf);
+    return 0;
+}
+
+/* ------------------------------------------------------- focus profiles */
+
+typedef struct {
+    long long id;
+    char name[MAX_STRING];
+    char icon[MAX_STRING];
+    long long duration_minutes;
+    long long custom_duration_minutes;
+    long long total_cycles;
+    long long break_minutes;
+    long long sort_order;
+    long long is_default;
+} focus_profile;
+
+/* 1 = found, 0 = no such profile, -1 = SQL error. */
+static int load_focus_profile(long long id, focus_profile *out) {
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("SELECT id, name, icon, duration_minutes, "
+                   "custom_duration_minutes, total_cycles, break_minutes, "
+                   "sort_order, is_default FROM focus_profiles WHERE id = ?;",
+                   &st) != 0)
+        return -1;
+    sqlite3_bind_int64(st, 1, id);
+    int rc = sqlite3_step(st);
+    if (rc == SQLITE_DONE) {
+        sqlite3_finalize(st);
+        return 0;
+    }
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(st);
+        return -1;
+    }
+    memset(out, 0, sizeof *out);
+    out->id = sqlite3_column_int64(st, 0);
+    const unsigned char *v = sqlite3_column_text(st, 1);
+    snprintf(out->name, sizeof out->name, "%s", v ? (const char *)v : "");
+    v = sqlite3_column_text(st, 2);
+    snprintf(out->icon, sizeof out->icon, "%s",
+             v ? (const char *)v : "center_focus_strong");
+    out->duration_minutes = sqlite3_column_int64(st, 3);
+    out->custom_duration_minutes = sqlite3_column_int64(st, 4);
+    out->total_cycles = sqlite3_column_int64(st, 5);
+    out->break_minutes = sqlite3_column_int64(st, 6);
+    out->sort_order = sqlite3_column_int64(st, 7);
+    out->is_default = sqlite3_column_int64(st, 8);
+    sqlite3_finalize(st);
+    return 1;
+}
+
+static void emit_focus_profile(sbuf *b, const focus_profile *p) {
+    sb_puts(b, "{\"id\":");
+    sb_printf(b, "%lld", p->id);
+    sb_puts(b, ",\"name\":");
+    sb_json_str(b, p->name);
+    sb_puts(b, ",\"icon\":");
+    sb_json_str(b, p->icon);
+    sb_puts(b, ",\"duration_minutes\":");
+    sb_printf(b, "%lld", p->duration_minutes);
+    sb_puts(b, ",\"custom_duration_minutes\":");
+    sb_printf(b, "%lld", p->custom_duration_minutes);
+    sb_puts(b, ",\"total_cycles\":");
+    sb_printf(b, "%lld", p->total_cycles);
+    sb_puts(b, ",\"break_minutes\":");
+    sb_printf(b, "%lld", p->break_minutes);
+    sb_puts(b, ",\"sort_order\":");
+    sb_printf(b, "%lld", p->sort_order);
+    sb_puts(b, ",\"is_default\":");
+    sb_printf(b, "%lld", p->is_default);
+    sb_putc(b, '}');
+}
+
+static void copy_trimmed(char *dst, size_t cap, const char *src) {
+    while (*src == ' ' || *src == '\t' || *src == '\n' || *src == '\r') src++;
+    snprintf(dst, cap, "%s", src);
+    size_t len = strlen(dst);
+    while (len > 0 && (dst[len - 1] == ' ' || dst[len - 1] == '\t' ||
+                       dst[len - 1] == '\n' || dst[len - 1] == '\r'))
+        dst[--len] = '\0';
+}
+
+/* Two seeded modes on first run, with the legacy global blocklist moved into
+ * the first one so an upgrade never loses a user's list. Idempotent. */
+static int ensure_focus_profiles(void) {
+    long long count = 0;
+    if (scalar_ll("SELECT COUNT(*) FROM focus_profiles;", NULL, 0, &count) != 0)
+        return -1;
+
+    if (count == 0) {
+        long long cycles = setting_ll("pomodoro_cycles_count", 4);
+        if (cycles < 1) cycles = 1;
+        if (cycles > 20) cycles = 20;
+        long long brk = setting_ll("pomodoro_break_minutes", 5);
+        if (brk < 1) brk = 1;
+        if (brk > 60) brk = 60;
+
+        if (begin_immediate() != 0) return -1;
+        sqlite3_stmt *st = NULL;
+        if (db_prepare("INSERT INTO focus_profiles (name, icon, "
+                       "duration_minutes, custom_duration_minutes, "
+                       "total_cycles, break_minutes, sort_order, is_default) "
+                       "VALUES (?, ?, 25, 25, ?, ?, ?, 1);", &st) != 0) {
+            end_txn(0);
+            return -1;
+        }
+        const char *names[2] = { "Me time", "Work time" };
+        const char *icons[2] = { "spa", "work" };
+        long long me_id = 0;
+        for (int i = 0; i < 2; i++) {
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+            sqlite3_bind_text(st, 1, names[i], -1, SQLITE_STATIC);
+            sqlite3_bind_text(st, 2, icons[i], -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 3, cycles);
+            sqlite3_bind_int64(st, 4, brk);
+            sqlite3_bind_int64(st, 5, i);
+            if (sqlite3_step(st) != SQLITE_DONE) {
+                sqlite3_finalize(st);
+                end_txn(0);
+                return -1;
+            }
+            if (i == 0) me_id = sqlite3_last_insert_rowid(g_db);
+        }
+        sqlite3_finalize(st);
+        /* The legacy blocklist has to land in the first mode. If this copy
+         * fails the whole seed is rolled back, so the migration is retried
+         * on the next request instead of leaving a profile that silently
+         * replaces the user's list with an empty one. */
+        if (db_prepare("INSERT OR IGNORE INTO focus_profile_apps "
+                       "(profile_id, app) SELECT ?, app FROM distracting_apps;",
+                       &st) != 0) {
+            end_txn(0);
+            return -1;
+        }
+        sqlite3_bind_int64(st, 1, me_id);
+        if (sqlite3_step(st) != SQLITE_DONE) {
+            sqlite3_finalize(st);
+            end_txn(0);
+            return -1;
+        }
+        sqlite3_finalize(st);
+        g_writes++;
+        end_txn(1);
+    }
+
+    long long active = setting_ll("active_focus_profile_id", -1);
+    focus_profile p;
+    if (active < 0 || load_focus_profile(active, &p) <= 0) {
+        long long first = 0;
+        if (scalar_ll("SELECT id FROM focus_profiles ORDER BY sort_order, id "
+                      "LIMIT 1;", NULL, 0, &first) == 0 && first > 0) {
+            char buf[32];
+            snprintf(buf, sizeof buf, "%lld", first);
+            if (setting_set("active_focus_profile_id", buf) != 0) return -1;
+        }
+    }
+    return 0;
+}
+
+/* The methods that need the seeded focus modes. A focus start only needs
+ * them when it carries a profile, but seeding is cheap and idempotent. */
+static int profiles_needed(const char *method) {
+    static const char *const names[] = {
+        "getFocusProfiles",  "getFocusProfile",   "addFocusProfile",
+        "updateFocusProfile", "deleteFocusProfile", "getFocusProfileApps",
+        "toggleFocusProfileApp", "getActiveFocusProfileId",
+        "setActiveFocusProfile", "startFocusSession", NULL};
+    for (int i = 0; names[i]; i++)
+        if (!strcmp(method, names[i])) return 1;
+    return 0;
+}
+
+/* 0 = the modes are seeded and usable, -1 = seeding failed. The seed is
+ * retried on the next request, so a transient failure heals by itself. */
+static int ensure_profiles(void) {
+    static int ready = 0;
+    if (ready) return 0;
+    if (ensure_focus_profiles() != 0) return -1;
+    ready = 1;
+    return 0;
+}
+
+static int policy_get_focus_profiles(int fd) {
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("SELECT id, name, icon, duration_minutes, "
+                   "custom_duration_minutes, total_cycles, break_minutes, "
+                   "sort_order, is_default FROM focus_profiles "
+                   "ORDER BY sort_order ASC, id ASC;", &st) != 0)
+        return reply_db_error(fd);
+    char buf[MAX_RESPONSE];
+    sbuf b;
+    sb_init(&b, buf, sizeof buf);
+    sb_puts(&b, "[");
+    int first = 1;
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        focus_profile p;
+        memset(&p, 0, sizeof p);
+        p.id = sqlite3_column_int64(st, 0);
+        const unsigned char *v = sqlite3_column_text(st, 1);
+        snprintf(p.name, sizeof p.name, "%s", v ? (const char *)v : "");
+        v = sqlite3_column_text(st, 2);
+        snprintf(p.icon, sizeof p.icon, "%s",
+                 v ? (const char *)v : "center_focus_strong");
+        p.duration_minutes = sqlite3_column_int64(st, 3);
+        p.custom_duration_minutes = sqlite3_column_int64(st, 4);
+        p.total_cycles = sqlite3_column_int64(st, 5);
+        p.break_minutes = sqlite3_column_int64(st, 6);
+        p.sort_order = sqlite3_column_int64(st, 7);
+        p.is_default = sqlite3_column_int64(st, 8);
+        if (!first) sb_puts(&b, ",");
+        emit_focus_profile(&b, &p);
+        first = 0;
+    }
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return reply_db_error(fd);
+    sb_puts(&b, "]");
+    if (b.overflow) {
+        reply(fd, "err response-too-large");
+        return -1;
+    }
+    reply(fd, "ok %s", b.buf);
+    return 0;
+}
+
+static int policy_get_focus_profile(int fd, const jobject *args) {
+    long long id;
+    if (json_get_ll(args, "id", &id) != 0) {
+        reply(fd, "err missing-argument:id");
+        return -1;
+    }
+    focus_profile p;
+    int found = load_focus_profile(id, &p);
+    if (found < 0) return reply_db_error(fd);
+    if (found == 0) {
+        reply(fd, "ok null");
+        return 0;
+    }
+    char buf[MAX_RESPONSE];
+    sbuf b;
+    sb_init(&b, buf, sizeof buf);
+    emit_focus_profile(&b, &p);
+    if (b.overflow) {
+        reply(fd, "err response-too-large");
+        return -1;
+    }
+    reply(fd, "ok %s", b.buf);
+    return 0;
+}
+
+static int policy_add_focus_profile(int fd, const jobject *args) {
+    char raw[MAX_STRING];
+    char name[MAX_STRING];
+    char icon[MAX_STRING] = "center_focus_strong";
+    if (json_get_str(args, "name", raw, sizeof raw) != 0) {
+        reply(fd, "err missing-argument:name");
+        return -1;
+    }
+    copy_trimmed(name, sizeof name, raw);
+    if (!name[0]) snprintf(name, sizeof name, "Focus mode");
+    json_get_str(args, "icon", icon, sizeof icon);
+
+    long long next = 0;
+    if (scalar_ll("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM "
+                  "focus_profiles;", NULL, 0, &next) != 0)
+        return reply_db_error(fd);
+
+    long long cycles = setting_ll("pomodoro_cycles_count", 4);
+    long long brk = setting_ll("pomodoro_break_minutes", 5);
+
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("INSERT INTO focus_profiles (name, icon, "
+                   "duration_minutes, custom_duration_minutes, total_cycles, "
+                   "break_minutes, sort_order, is_default) "
+                   "VALUES (?, ?, 25, 25, ?, ?, ?, 0);", &st) != 0)
+        return reply_db_error(fd);
+    sqlite3_bind_text(st, 1, name, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, icon, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(st, 3, cycles);
+    sqlite3_bind_int64(st, 4, brk);
+    sqlite3_bind_int64(st, 5, next);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return reply_db_error(fd);
+    long long id = sqlite3_last_insert_rowid(g_db);
+    g_writes++;
+    reply(fd, "ok %lld", id);
+    return 0;
+}
+
+static int policy_update_focus_profile(int fd, const jobject *args) {
+    long long id;
+    if (json_get_ll(args, "id", &id) != 0) {
+        reply(fd, "err missing-argument:id");
+        return -1;
+    }
+    focus_profile p;
+    int found = load_focus_profile(id, &p);
+    if (found < 0) return reply_db_error(fd);
+    if (found == 0) return ok_null(fd);
+
+    char name[MAX_STRING];
+    snprintf(name, sizeof name, "%s", p.name);
+    char raw[MAX_STRING];
+    if (json_get_str(args, "name", raw, sizeof raw) == 0) {
+        char trimmed[MAX_STRING];
+        copy_trimmed(trimmed, sizeof trimmed, raw);
+        if (trimmed[0]) snprintf(name, sizeof name, "%s", trimmed);
+    }
+    char icon[MAX_STRING];
+    snprintf(icon, sizeof icon, "%s", p.icon);
+    /* An empty icon is a valid value: the Dart path applies it as-is. */
+    if (json_get_str(args, "icon", raw, sizeof raw) == 0)
+        snprintf(icon, sizeof icon, "%s", raw);
+
+    long long duration = p.duration_minutes;
+    long long custom = p.custom_duration_minutes;
+    long long cycles = p.total_cycles;
+    long long brk = p.break_minutes;
+    long long v;
+    if (json_get_ll(args, "durationMinutes", &v) == 0) duration = v;
+    if (json_get_ll(args, "customDurationMinutes", &v) == 0) custom = v;
+    if (json_get_ll(args, "totalCycles", &v) == 0) cycles = v;
+    if (json_get_ll(args, "breakMinutes", &v) == 0) brk = v;
+    if (cycles < 1) cycles = 1;
+    if (cycles > 20) cycles = 20;
+    if (brk < 1) brk = 1;
+    if (brk > 60) brk = 60;
+
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("UPDATE focus_profiles SET name = ?, icon = ?, "
+                   "duration_minutes = ?, custom_duration_minutes = ?, "
+                   "total_cycles = ?, break_minutes = ? WHERE id = ?;",
+                   &st) != 0)
+        return reply_db_error(fd);
+    sqlite3_bind_text(st, 1, name, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, icon, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(st, 3, duration);
+    sqlite3_bind_int64(st, 4, custom);
+    sqlite3_bind_int64(st, 5, cycles);
+    sqlite3_bind_int64(st, 6, brk);
+    sqlite3_bind_int64(st, 7, id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return reply_db_error(fd);
+    g_writes++;
+    return ok_null(fd);
+}
+
+static int policy_delete_focus_profile(int fd, const jobject *args) {
+    long long id;
+    if (json_get_ll(args, "id", &id) != 0) {
+        reply(fd, "err missing-argument:id");
+        return -1;
+    }
+    focus_profile p;
+    int found = load_focus_profile(id, &p);
+    if (found < 0) return reply_db_error(fd);
+    if (found == 0 || p.is_default == 1) return ok_null(fd);
+
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("DELETE FROM focus_profile_apps WHERE profile_id = ?;",
+                   &st) != 0)
+        return reply_db_error(fd);
+    sqlite3_bind_int64(st, 1, id);
+    sqlite3_step(st);
+    sqlite3_finalize(st);
+
+    if (db_prepare("DELETE FROM focus_profiles WHERE id = ?;", &st) != 0)
+        return reply_db_error(fd);
+    sqlite3_bind_int64(st, 1, id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return reply_db_error(fd);
+    g_writes++;
+
+    if (setting_ll("active_focus_profile_id", -1) == id) {
+        long long first = 0;
+        if (scalar_ll("SELECT id FROM focus_profiles ORDER BY sort_order, id "
+                      "LIMIT 1;", NULL, 0, &first) == 0 && first > 0) {
+            char buf[32];
+            snprintf(buf, sizeof buf, "%lld", first);
+            if (setting_set("active_focus_profile_id", buf) != 0)
+                return reply_db_error(fd);
+        }
+    }
+    return ok_null(fd);
+}
+
+static int policy_get_focus_profile_apps(int fd, const jobject *args) {
+    long long profile_id;
+    if (json_get_ll(args, "profileId", &profile_id) != 0) {
+        reply(fd, "err missing-argument:profileId");
+        return -1;
+    }
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("SELECT app FROM focus_profile_apps WHERE profile_id = ?;",
+                   &st) != 0)
+        return reply_db_error(fd);
+    sqlite3_bind_int64(st, 1, profile_id);
+    char buf[MAX_RESPONSE];
+    sbuf b;
+    sb_init(&b, buf, sizeof buf);
+    sb_puts(&b, "[");
+    int first = 1;
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        const unsigned char *app = sqlite3_column_text(st, 0);
+        if (!first) sb_puts(&b, ",");
+        sb_json_str(&b, app ? (const char *)app : "");
+        first = 0;
+    }
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return reply_db_error(fd);
+    sb_puts(&b, "]");
+    if (b.overflow) {
+        reply(fd, "err response-too-large");
+        return -1;
+    }
+    reply(fd, "ok %s", b.buf);
+    return 0;
+}
+
+static int policy_toggle_focus_profile_app(int fd, const jobject *args) {
+    long long profile_id;
+    char app[MAX_STRING];
+    if (json_get_ll(args, "profileId", &profile_id) != 0) {
+        reply(fd, "err missing-argument:profileId");
+        return -1;
+    }
+    if (json_get_str(args, "app", app, sizeof app) != 0) {
+        reply(fd, "err missing-argument:app");
+        return -1;
+    }
+
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("SELECT app FROM focus_profile_apps WHERE profile_id = ? "
+                   "AND app = ?;", &st) != 0)
+        return reply_db_error(fd);
+    sqlite3_bind_int64(st, 1, profile_id);
+    sqlite3_bind_text(st, 2, app, -1, SQLITE_STATIC);
+    int exists = sqlite3_step(st) == SQLITE_ROW;
+    sqlite3_finalize(st);
+
+    const char *sql = exists
+        ? "DELETE FROM focus_profile_apps WHERE profile_id = ? AND app = ?;"
+        : "INSERT INTO focus_profile_apps (profile_id, app) VALUES (?, ?);";
+    if (db_prepare(sql, &st) != 0) return reply_db_error(fd);
+    sqlite3_bind_int64(st, 1, profile_id);
+    sqlite3_bind_text(st, 2, app, -1, SQLITE_STATIC);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return reply_db_error(fd);
+    g_writes++;
+    return ok_null(fd);
+}
+
+static int policy_get_active_focus_profile(int fd) {
+    long long active = setting_ll("active_focus_profile_id", -1);
+    focus_profile p;
+    if (active < 0 || load_focus_profile(active, &p) <= 0) {
+        reply(fd, "ok null");
+        return 0;
+    }
+    reply(fd, "ok %lld", active);
+    return 0;
+}
+
+static int policy_set_active_focus_profile(int fd, const jobject *args) {
+    long long id;
+    if (json_get_ll(args, "id", &id) != 0) {
+        reply(fd, "err missing-argument:id");
+        return -1;
+    }
+    char buf[32];
+    snprintf(buf, sizeof buf, "%lld", id);
+    if (setting_set("active_focus_profile_id", buf) != 0)
+        return reply_db_error(fd);
+    return ok_null(fd);
+}
+
+/* Copies a profile's blocklist into the runtime table the tracker reads.
+ * The DELETE is checked: if it fails, the insert below would leave the old
+ * and the new list merged, which is not the set the profile describes. */
+static int sync_profile_apps(long long profile_id) {
+    if (sqlite3_exec(g_db, "DELETE FROM distracting_apps;", NULL, NULL, NULL) !=
+        SQLITE_OK)
+        return -1;
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("INSERT OR IGNORE INTO distracting_apps (app) "
+                   "SELECT app FROM focus_profile_apps WHERE profile_id = ?;",
+                   &st) != 0)
+        return -1;
+    sqlite3_bind_int64(st, 1, profile_id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return -1;
+    g_writes++;
     return 0;
 }
 
@@ -1415,15 +1931,40 @@ static int policy_start_focus(int fd, const jobject *args) {
         reply(fd, "err missing-argument:durationMinutes");
         return -1;
     }
+
+    /* A profile id that is present must name a profile that exists. Syncing
+     * an unknown profile would empty the runtime blocklist and leave the
+     * session blocking nothing, so the request is refused instead. */
+    const jvalue *pv = json_get(args, "profileId");
+    int has_profile = pv && pv->type != JV_NULL;
+    long long profile_id = -1;
+    focus_profile profile;
+    int profile_ok = 0;
+    if (has_profile) {
+        if (json_get_ll(args, "profileId", &profile_id) != 0) {
+            reply(fd, "err invalid-argument:profileId");
+            return -1;
+        }
+        int found = load_focus_profile(profile_id, &profile);
+        if (found < 0) return reply_db_error(fd);
+        if (found == 0) {
+            reply(fd, "err unknown-focus-profile");
+            return -1;
+        }
+        profile_ok = 1;
+    }
+
     long long cycles;
     if (json_get_ll(args, "totalCycles", &cycles) != 0) {
         cycles = setting_is("pomodoro_loop_enabled", "0")
-                     ? setting_ll("pomodoro_cycles_count", 4)
+                     ? (profile_ok ? profile.total_cycles
+                                   : setting_ll("pomodoro_cycles_count", 4))
                      : 1;
     }
     long long brk;
     if (json_get_ll(args, "breakMinutes", &brk) != 0) {
-        brk = setting_ll("pomodoro_break_minutes", 5);
+        brk = profile_ok ? profile.break_minutes
+                         : setting_ll("pomodoro_break_minutes", 5);
     }
 
     long long now = wall_ms();
@@ -1431,15 +1972,30 @@ static int policy_start_focus(int fd, const jobject *args) {
     long long remaining = minutes * 60;
 
     if (begin_immediate() != 0) return reply_db_error(fd);
+
+    if (has_profile) {
+        if (sync_profile_apps(profile_id) != 0) {
+            end_txn(0);
+            return reply_db_error(fd);
+        }
+        char buf[32];
+        snprintf(buf, sizeof buf, "%lld", profile_id);
+        if (setting_set("active_focus_profile_id", buf) != 0) {
+            end_txn(0);
+            return reply_db_error(fd);
+        }
+    }
+
     sqlite3_stmt *st = NULL;
     if (db_prepare("INSERT INTO active_focus_state (id, end_time_ms, "
                    "duration_minutes, is_paused, remaining_seconds, "
                    "current_cycle, total_cycles, is_break, "
-                   "break_duration_minutes) VALUES (1, ?, ?, 0, ?, 1, ?, 0, ?) "
+                   "break_duration_minutes, profile_id) "
+                   "VALUES (1, ?, ?, 0, ?, 1, ?, 0, ?, ?) "
                    "ON CONFLICT(id) DO UPDATE SET end_time_ms = ?, "
                    "duration_minutes = ?, is_paused = 0, remaining_seconds = ?, "
                    "current_cycle = 1, total_cycles = ?, is_break = 0, "
-                   "break_duration_minutes = ?;", &st) != 0) {
+                   "break_duration_minutes = ?, profile_id = ?;", &st) != 0) {
         end_txn(0);
         return reply_db_error(fd);
     }
@@ -1448,11 +2004,15 @@ static int policy_start_focus(int fd, const jobject *args) {
     sqlite3_bind_int64(st, 3, remaining);
     sqlite3_bind_int64(st, 4, cycles);
     sqlite3_bind_int64(st, 5, brk);
-    sqlite3_bind_int64(st, 6, end);
-    sqlite3_bind_int64(st, 7, minutes);
-    sqlite3_bind_int64(st, 8, remaining);
-    sqlite3_bind_int64(st, 9, cycles);
-    sqlite3_bind_int64(st, 10, brk);
+    if (has_profile) sqlite3_bind_int64(st, 6, profile_id);
+    else sqlite3_bind_null(st, 6);
+    sqlite3_bind_int64(st, 7, end);
+    sqlite3_bind_int64(st, 8, minutes);
+    sqlite3_bind_int64(st, 9, remaining);
+    sqlite3_bind_int64(st, 10, cycles);
+    sqlite3_bind_int64(st, 11, brk);
+    if (has_profile) sqlite3_bind_int64(st, 12, profile_id);
+    else sqlite3_bind_null(st, 12);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE || insert_focus_session(now, minutes) != 0) {
@@ -1836,6 +2396,14 @@ static void serve_policy(int fd, const char *method, const char *payload) {
         return;
     }
 
+    /* The profile methods and a profile-backed focus start need the seeded
+     * modes. A seeding failure is reported instead of being swallowed, so
+     * the caller learns that the modes are not usable yet. */
+    if (profiles_needed(method) && ensure_profiles() != 0) {
+        reply(fd, "err database-not-ready");
+        return;
+    }
+
     if (!strcmp(method, "getAppLimit")) {
         policy_get_app_limit(fd, &args);
     } else if (!strcmp(method, "setAppLimit")) {
@@ -1944,6 +2512,24 @@ static void serve_policy(int fd, const char *method, const char *payload) {
         policy_get_overtime(fd, &args);
     } else if (!strcmp(method, "setOvertimeMilestoneIndex")) {
         policy_set_overtime(fd, &args);
+    } else if (!strcmp(method, "getFocusProfiles")) {
+        policy_get_focus_profiles(fd);
+    } else if (!strcmp(method, "getFocusProfile")) {
+        policy_get_focus_profile(fd, &args);
+    } else if (!strcmp(method, "addFocusProfile")) {
+        policy_add_focus_profile(fd, &args);
+    } else if (!strcmp(method, "updateFocusProfile")) {
+        policy_update_focus_profile(fd, &args);
+    } else if (!strcmp(method, "deleteFocusProfile")) {
+        policy_delete_focus_profile(fd, &args);
+    } else if (!strcmp(method, "getFocusProfileApps")) {
+        policy_get_focus_profile_apps(fd, &args);
+    } else if (!strcmp(method, "toggleFocusProfileApp")) {
+        policy_toggle_focus_profile_app(fd, &args);
+    } else if (!strcmp(method, "getActiveFocusProfileId")) {
+        policy_get_active_focus_profile(fd);
+    } else if (!strcmp(method, "setActiveFocusProfile")) {
+        policy_set_active_focus_profile(fd, &args);
     } else {
         reply(fd, "err unknown-method");
     }
@@ -2055,19 +2641,21 @@ static int check_db(void) {
                 sqlite3_errmsg(g_db));
         return 1;
     }
-    long long settings = 0, limits = 0, distracting = 0, focus = 0;
+    long long settings = 0, limits = 0, distracting = 0, focus = 0, profiles = 0;
     if (scalar_ll("SELECT COUNT(*) FROM settings;", NULL, 0, &settings) != 0 ||
         scalar_ll("SELECT COUNT(*) FROM app_limits;", NULL, 0, &limits) != 0 ||
         scalar_ll("SELECT COUNT(*) FROM distracting_apps;", NULL, 0,
                   &distracting) != 0 ||
-        scalar_ll("SELECT COUNT(*) FROM focus_sessions;", NULL, 0, &focus) != 0) {
+        scalar_ll("SELECT COUNT(*) FROM focus_sessions;", NULL, 0, &focus) != 0 ||
+        scalar_ll("SELECT COUNT(*) FROM focus_profiles;", NULL, 0,
+                  &profiles) != 0) {
         fprintf(stderr, "policy-check: db=%s schema=incomplete (%s)\n",
                 g_db_path, sqlite3_errmsg(g_db));
         return 1;
     }
     printf("policy-check: db=%s schema=ok settings=%lld limits=%lld "
-           "distracting=%lld focus=%lld\n",
-           g_db_path, settings, limits, distracting, focus);
+           "distracting=%lld focus=%lld profiles=%lld\n",
+           g_db_path, settings, limits, distracting, focus, profiles);
     return 0;
 }
 

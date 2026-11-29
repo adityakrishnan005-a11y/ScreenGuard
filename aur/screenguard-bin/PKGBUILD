@@ -63,16 +63,17 @@ package() {
     [ -e "$pkgdir/opt/screenguard/$bin" ] && ln -s "/opt/screenguard/$bin" "$pkgdir/usr/bin/$bin"
   done
 
-  # systemd user service, preset, desktop launcher, and autostart
+  # systemd user service, preset and desktop launcher.  No XDG autostart
+  # entry: background tracking is opt-in and starts only when the user
+  # allows it on the application's first-run screen.
   install -Dm644 "$srcdir/screenguard.service" "$pkgdir/usr/lib/systemd/user/screenguard.service"
   install -Dm644 "$srcdir/50-screenguard.preset" "$pkgdir/usr/lib/systemd/user-preset/50-screenguard.preset"
   install -Dm644 "$srcdir/screenguard.desktop" "$pkgdir/usr/share/applications/screenguard.desktop"
   install -Dm644 "$srcdir/org.screenguard.ScreenGuard.appdata.xml" "$pkgdir/usr/share/metainfo/org.screenguard.ScreenGuard.appdata.xml"
-  install -Dm644 "$srcdir/screenguard-autostart.desktop" "$pkgdir/etc/xdg/autostart/screenguard-autostart.desktop"
 
-  # Helper scripts
+  # Helper scripts.  enable_fedora_a11y.sh is deliberately NOT shipped: it
+  # enabled and started the daemon for every logged-in user at install time.
   install -Dm755 "$srcdir/active_window_helper.py" "$pkgdir/usr/share/screenguard/active_window_helper.py"
-  install -Dm755 "$srcdir/enable_fedora_a11y.sh" "$pkgdir/usr/share/screenguard/enable_fedora_a11y.sh"
   install -Dm755 "$srcdir/migrate.sh" "$pkgdir/usr/share/screenguard/migrate.sh"
 
   # GNOME Shell extension

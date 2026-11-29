@@ -9,14 +9,23 @@ import 'package:screenguard/services/sound_service.dart';
 import 'package:screenguard/services/theme_service.dart';
 import 'package:screenguard/services/update_checker.dart';
 import 'package:screenguard/screens/crash_reports_screen.dart';
+import 'package:screenguard/theme/app_theme.dart';
+import 'package:screenguard/ui/adaptive.dart';
+import 'package:screenguard/widgets/app_section.dart';
 
 class SettingsScreen extends StatefulWidget {
   final ScreenGuardApi api;
   final int initialTabIndex;
+
+  /// When true the screen is rendered inside [MainShell] and must not provide
+  /// its own [Scaffold]/[AppBar] or a second navigation layer.
+  final bool embedded;
+
   const SettingsScreen({
     super.key,
     required this.api,
     this.initialTabIndex = 0,
+    this.embedded = false,
   });
 
   @override
@@ -54,8 +63,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // ── Tab 2: Daily Limits & Pomodoro ─────────────────────────────────────────
   late bool _pomodoroLoopEnabled;
-  late int _pomodoroCycles;
-  late int _pomodoroBreakMinutes;
   late bool _focusStrictAutoclose;
 
   // ── Tab 4: Updates & Crash Reports ─────────────────────────────────────
@@ -64,6 +71,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _includeBeta;
   late String _checkFrequency;
   late bool _crashReportingEnabled;
+  bool _crashReporterConfigured = false;
   bool _isCheckingUpdate = false;
   bool _isInstallingUpdate = false;
   bool _isSendingTestCrash = false;
@@ -112,8 +120,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     // Tab 2: Limits & Pomodoro
     _pomodoroLoopEnabled = widget.api.policy.isPomodoroLoopEnabled();
-    _pomodoroCycles = widget.api.policy.getPomodoroCyclesCount();
-    _pomodoroBreakMinutes = widget.api.policy.getPomodoroBreakMinutes();
     _focusStrictAutoclose = widget.api.policy.isFocusStrictAutoclose();
 
     // Tab 4: Updates & Crash Reports
@@ -122,6 +128,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _includeBeta = _updateChecker.includeBeta;
     _checkFrequency = _updateChecker.checkFrequency;
     final crashReporter = CrashReporter();
+    _crashReporterConfigured = crashReporter.isConfigured;
     _crashCount = crashReporter.getCrashCount();
     _crashReportingEnabled = crashReporter.isReportingEnabled();
 
@@ -147,6 +154,110 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() => _dataLoading = false);
   }
 
+  /// Confirm and perform the removal of the background daemon.
+  ///
+  /// The dialog spells out exactly what goes: the service, the login entry,
+  /// the application files (for a user install) and — only when the user
+  /// ticks the box — the tracking history.
+  Future<void> _confirmRemoveDaemon(DaemonService daemonService) async {
+    var deleteData = false;
+    final dataSize = await daemonService.dataSizeLabel();
+    if (!mounted) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.lg)),
+          title: const Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: Colors.orange),
+              SizedBox(width: 10),
+              Expanded(child: Text('Remove the background daemon?')),
+            ],
+          ),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  daemonService.canRemoveFiles
+                      ? 'This will stop the daemon, take it out of the login '
+                          'sequence and delete the installed application files '
+                          '(${daemonService.installKind}).'
+                      : 'This will stop the daemon and take it out of the '
+                          'login sequence. The package files stay — remove '
+                          'the package with your package manager for those.',
+                  style: const TextStyle(fontSize: 13, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: deleteData,
+                  onChanged: (val) =>
+                      setDialogState(() => deleteData = val ?? false),
+                  title: Text(
+                    'Also delete my tracking history ($dataSize)',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  subtitle: const Text(
+                    'Sessions, app usage and focus history are removed for '
+                    'good. Leave this off to keep your data.',
+                    style: TextStyle(fontSize: 11.5, height: 1.3),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'ScreenGuard will close when this is done.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontStyle: FontStyle.italic,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final removed = await daemonService.removeDaemon(deleteData: deleteData);
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Removed: $removed. Closing ScreenGuard…'),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+
+    // The application files may be gone by now, so leave cleanly instead of
+    // letting a half-removed install crash on the way out.
+    await Future.delayed(const Duration(milliseconds: 400));
+    exit(0);
+  }
+
   Future<void> _pickCustomAudio() async {
     final path = await SoundService.pickAudioFile();
     if (path != null && mounted) {
@@ -170,71 +281,155 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  static const _sectionLabels = [
+    'General',
+    'Limits & Pomodoro',
+    'Diagnostics',
+    'Updates',
+    'Data',
+  ];
+
+  static const _sectionIcons = [
+    Icons.settings_rounded,
+    Icons.timer_rounded,
+    Icons.bug_report_rounded,
+    Icons.system_update_rounded,
+    Icons.storage_rounded,
+  ];
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Settings', style: TextStyle(fontWeight: FontWeight.bold)),
-        elevation: 0,
+    final layout = AppLayout.of(context);
+    final wide = MediaQuery.sizeOf(context).width >= 1000;
+    final horiz = layout.isCompact ? AppSpacing.lg : AppSpacing.xxl;
+
+    final header = Padding(
+      padding: EdgeInsets.fromLTRB(horiz, AppSpacing.lg, horiz, 0),
+      child: const AppPageHeader(
+        title: 'Settings',
+        subtitle: 'Notifications, limits, updates and your data',
       ),
-      body: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          NavigationRail(
-            selectedIndex: _selectedIndex,
-            onDestinationSelected: (i) => setState(() => _selectedIndex = i),
-            labelType: NavigationRailLabelType.all,
-            groupAlignment: -1.0,
-            minWidth: 88,
-            destinations: [
-              const NavigationRailDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: Icon(Icons.settings),
-                label: Text('General'),
-              ),
-              const NavigationRailDestination(
-                icon: Icon(Icons.timer_outlined),
-                selectedIcon: Icon(Icons.timer),
-                label: Text('Limits &\nPomodoro', textAlign: TextAlign.center),
-              ),
-              NavigationRailDestination(
-                icon: Badge(
-                  isLabelVisible: _crashCount > 0,
-                  label: Text('$_crashCount'),
-                  child: const Icon(Icons.bug_report_outlined),
-                ),
-                selectedIcon: Badge(
-                  isLabelVisible: _crashCount > 0,
-                  label: Text('$_crashCount'),
-                  child: const Icon(Icons.bug_report),
-                ),
-                label: const Text('Diagnostics'),
-              ),
-              const NavigationRailDestination(
-                icon: Icon(Icons.system_update_outlined),
-                selectedIcon: Icon(Icons.system_update),
-                label: Text('Updates'),
-              ),
-              const NavigationRailDestination(
-                icon: Icon(Icons.storage_outlined),
-                selectedIcon: Icon(Icons.storage),
-                label: Text('Data'),
-              ),
+    );
+
+    final stack = IndexedStack(
+      index: _selectedIndex,
+      children: [
+        _buildGeneralTab(),
+        _buildLimitsTab(),
+        _buildDaemonTab(),
+        _buildUpdatesTab(),
+        _buildDataTab(),
+      ],
+    );
+
+    final body = wide
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildNavigationRail(),
+              const VerticalDivider(thickness: 1, width: 1),
+              Expanded(child: stack),
             ],
+          )
+        : Column(
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(horiz, AppSpacing.sm, 0, 0),
+                child: _buildSectionChips(),
+              ),
+              Expanded(child: stack),
+            ],
+          );
+
+    if (widget.embedded) {
+      return Column(children: [header, Expanded(child: body)]);
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings'), elevation: 0),
+      body: body,
+    );
+  }
+
+  Widget _buildNavigationRail() {
+    return NavigationRail(
+      selectedIndex: _selectedIndex,
+      onDestinationSelected: (i) => setState(() => _selectedIndex = i),
+      labelType: NavigationRailLabelType.all,
+      groupAlignment: -1.0,
+      minWidth: 88,
+      destinations: [
+        const NavigationRailDestination(
+          icon: Icon(Icons.settings_outlined),
+          selectedIcon: Icon(Icons.settings),
+          label: Text('General'),
+        ),
+        const NavigationRailDestination(
+          icon: Icon(Icons.timer_outlined),
+          selectedIcon: Icon(Icons.timer),
+          label: Text('Limits &\nPomodoro', textAlign: TextAlign.center),
+        ),
+        NavigationRailDestination(
+          icon: Badge(
+            isLabelVisible: _crashCount > 0,
+            label: Text('$_crashCount'),
+            child: const Icon(Icons.bug_report_outlined),
           ),
-          const VerticalDivider(thickness: 1, width: 1),
-          Expanded(
-            child: IndexedStack(
-              index: _selectedIndex,
-              children: [
-                _buildGeneralTab(),
-                _buildLimitsTab(),
-                _buildDaemonTab(),
-                _buildUpdatesTab(),
-                _buildDataTab(),
-              ],
+          selectedIcon: Badge(
+            isLabelVisible: _crashCount > 0,
+            label: Text('$_crashCount'),
+            child: const Icon(Icons.bug_report),
+          ),
+          label: const Text('Diagnostics'),
+        ),
+        const NavigationRailDestination(
+          icon: Icon(Icons.system_update_outlined),
+          selectedIcon: Icon(Icons.system_update),
+          label: Text('Updates'),
+        ),
+        const NavigationRailDestination(
+          icon: Icon(Icons.storage_outlined),
+          selectedIcon: Icon(Icons.storage),
+          label: Text('Data'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSectionChips() {
+    final theme = Theme.of(context);
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < _sectionLabels.length; i++)
+            Padding(
+              padding: EdgeInsets.only(
+                right: i == _sectionLabels.length - 1 ? 0 : AppSpacing.sm,
+              ),
+              child: ChoiceChip(
+                selected: _selectedIndex == i,
+                onSelected: (_) => setState(() => _selectedIndex = i),
+                avatar: Icon(
+                  _sectionIcons[i],
+                  size: 18,
+                  color: _selectedIndex == i
+                      ? theme.colorScheme.onPrimaryContainer
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+                label: i == 2 && _crashCount > 0
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_sectionLabels[i]),
+                          const SizedBox(width: AppSpacing.xs),
+                          Badge.count(count: _crashCount),
+                        ],
+                      )
+                    : Text(_sectionLabels[i]),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -318,7 +513,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.light_mode_rounded, size: 18, color: Colors.orange),
+                        Icon(Icons.light_mode_rounded, size: 18, color: Color(0xFFEF6C00)),
                         SizedBox(width: 8),
                         Text('Light'),
                       ],
@@ -415,46 +610,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          ...SoundService.presets.map((preset) {
-            return RadioListTile<String>(
-              title: Text(preset.label),
-              value: preset.id,
-              groupValue: _soundTheme,
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              onChanged: _soundEnabled
-                  ? (val) {
-                      if (val != null) {
-                        setState(() => _soundTheme = val);
-                        widget.api.policy.setSoundTheme(val);
-                      }
-                    }
-                  : null,
-            );
-          }),
-          RadioListTile<String>(
-            title: const Text('Custom Audio File (.ogg, .wav, .mp3)'),
-            value: 'custom',
+          RadioGroup<String>(
             groupValue: _soundTheme,
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            onChanged: _soundEnabled
-                ? (val) {
-                    if (val != null) {
-                      setState(() => _soundTheme = val);
-                      widget.api.policy.setSoundTheme(val);
-                    }
-                  }
-                : null,
+            onChanged: (val) {
+              if (val == null || !_soundEnabled) return;
+              setState(() => _soundTheme = val);
+              widget.api.policy.setSoundTheme(val);
+            },
+            child: Column(
+              children: [
+                for (final preset in SoundService.presets)
+                  RadioListTile<String>(
+                    title: Text(preset.label),
+                    value: preset.id,
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    enabled: _soundEnabled,
+                  ),
+                RadioListTile<String>(
+                  title: const Text('Custom Audio File (.ogg, .wav, .mp3)'),
+                  value: 'custom',
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  enabled: _soundEnabled,
+                ),
+              ],
+            ),
           ),
           if (isCustom) ...[
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceVariant.withOpacity(0.4),
+                color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Theme.of(context).dividerColor.withOpacity(0.15)),
+                border: Border.all(color: Theme.of(context).dividerColor.withValues(alpha: 0.15)),
               ),
               child: Row(
                 children: [
@@ -770,7 +960,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     size: 20,
                     color: _notificationsEnabled
                         ? (notifyVal ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor)
-                        : Theme.of(context).disabledColor.withOpacity(0.3),
+                        : Theme.of(context).disabledColor.withValues(alpha: 0.3),
                   ),
                 ),
               ),
@@ -788,7 +978,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     size: 20,
                     color: _soundEnabled
                         ? (soundVal ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor)
-                        : Theme.of(context).disabledColor.withOpacity(0.3),
+                        : Theme.of(context).disabledColor.withValues(alpha: 0.3),
                   ),
                 ),
               ),
@@ -871,118 +1061,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
           contentPadding: EdgeInsets.zero,
         ),
-        const Divider(height: 24),
-        // ── Number of cycles ─────────────────────────────────────────────────
-        AnimatedOpacity(
-          duration: const Duration(milliseconds: 200),
-          opacity: enabled ? 1.0 : 0.4,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: Theme.of(context)
+                .colorScheme
+                .surfaceContainerHighest
+                .withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
             children: [
-              _buildStepperRow(
-                icon: Icons.repeat_one_outlined,
-                title: 'Number of Focus Cycles',
-                subtitle: 'How many focus sessions to run before stopping',
-                value: _pomodoroCycles,
-                min: 1,
-                max: 20,
-                unit: _pomodoroCycles == 1 ? 'cycle' : 'cycles',
-                enabled: enabled,
-                onDecrement: () {
-                  if (_pomodoroCycles > 1) {
-                    setState(() => _pomodoroCycles--);
-                    widget.api.policy.setPomodoroCyclesCount(_pomodoroCycles);
-                  }
-                },
-                onIncrement: () {
-                  if (_pomodoroCycles < 20) {
-                    setState(() => _pomodoroCycles++);
-                    widget.api.policy.setPomodoroCyclesCount(_pomodoroCycles);
-                  }
-                },
-                onEdit: enabled ? () => _showNumberInputDialog(
-                  title: 'Number of Focus Cycles',
-                  currentValue: _pomodoroCycles,
-                  minValue: 1,
-                  maxValue: 20,
-                  unit: 'cycles',
-                  onConfirm: (val) {
-                    setState(() => _pomodoroCycles = val);
-                    widget.api.policy.setPomodoroCyclesCount(val);
-                  },
-                ) : null,
+              Icon(
+                Icons.tune_outlined,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
               ),
-              const SizedBox(height: 16),
-              const Divider(height: 1),
-              const SizedBox(height: 16),
-              // ── Break duration ─────────────────────────────────────────────
-              _buildStepperRow(
-                icon: Icons.coffee_outlined,
-                title: 'Break Duration Between Sessions',
-                subtitle: 'Rest time between each focus cycle',
-                value: _pomodoroBreakMinutes,
-                min: 1,
-                max: 60,
-                unit: _pomodoroBreakMinutes == 1 ? 'minute' : 'minutes',
-                enabled: enabled,
-                onDecrement: () {
-                  if (_pomodoroBreakMinutes > 1) {
-                    setState(() => _pomodoroBreakMinutes--);
-                    widget.api.policy.setPomodoroBreakMinutes(_pomodoroBreakMinutes);
-                  }
-                },
-                onIncrement: () {
-                  if (_pomodoroBreakMinutes < 60) {
-                    setState(() => _pomodoroBreakMinutes++);
-                    widget.api.policy.setPomodoroBreakMinutes(_pomodoroBreakMinutes);
-                  }
-                },
-                onEdit: enabled ? () => _showNumberInputDialog(
-                  title: 'Break Duration',
-                  currentValue: _pomodoroBreakMinutes,
-                  minValue: 1,
-                  maxValue: 60,
-                  unit: 'minutes',
-                  onConfirm: (val) {
-                    setState(() => _pomodoroBreakMinutes = val);
-                    widget.api.policy.setPomodoroBreakMinutes(val);
-                  },
-                ) : null,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  enabled
+                      ? 'Focus cycles and break length are set per mode on the Focus tab.'
+                      : 'Turn this on to let each focus mode repeat its cycles. Set them on the Focus tab.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
               ),
             ],
           ),
         ),
-        // ── Info banner ───────────────────────────────────────────────────────
-        if (enabled) ...[
-          const SizedBox(height: 20),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.35),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: Theme.of(context).colorScheme.primary.withOpacity(0.2),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.info_outline, size: 18, color: Theme.of(context).colorScheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'When you start a session, it will repeat $_pomodoroCycles '
-                    '${_pomodoroCycles == 1 ? "time" : "times"} with a '
-                    '$_pomodoroBreakMinutes-minute break between each cycle.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Theme.of(context).colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
       ],
     );
   }
@@ -1043,156 +1152,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildStepperRow({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required int value,
-    required int min,
-    required int max,
-    required String unit,
-    required bool enabled,
-    required VoidCallback onDecrement,
-    required VoidCallback onIncrement,
-    VoidCallback? onEdit,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Icon(icon, size: 22, color: enabled ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-              const SizedBox(height: 2),
-              Text(subtitle, style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 12)),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Decrement
-            _stepBtn(
-              icon: Icons.remove,
-              enabled: enabled && value > min,
-              onTap: onDecrement,
-            ),
-            const SizedBox(width: 4),
-            // Value display — tap to type
-            InkWell(
-              onTap: onEdit,
-              borderRadius: BorderRadius.circular(8),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: enabled
-                      ? Theme.of(context).colorScheme.primaryContainer.withOpacity(0.4)
-                      : Theme.of(context).colorScheme.surfaceVariant.withOpacity(0.3),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '$value $unit',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                    color: enabled
-                        ? Theme.of(context).colorScheme.onPrimaryContainer
-                        : Theme.of(context).disabledColor,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 4),
-            // Increment
-            _stepBtn(
-              icon: Icons.add,
-              enabled: enabled && value < max,
-              onTap: onIncrement,
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _stepBtn({required IconData icon, required bool enabled, required VoidCallback onTap}) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: enabled ? onTap : null,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Icon(
-            icon,
-            size: 18,
-            color: enabled ? Theme.of(context).colorScheme.primary : Theme.of(context).disabledColor,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showNumberInputDialog({
-    required String title,
-    required int currentValue,
-    required int minValue,
-    required int maxValue,
-    required String unit,
-    required ValueChanged<int> onConfirm,
-  }) async {
-    final controller = TextEditingController(text: '$currentValue');
-    final formKey = GlobalKey<FormState>();
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: Form(
-          key: formKey,
-          child: TextFormField(
-            controller: controller,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-              labelText: 'Value ($minValue – $maxValue $unit)',
-              border: const OutlineInputBorder(),
-            ),
-            autofocus: true,
-            validator: (v) {
-              final n = int.tryParse(v ?? '');
-              if (n == null) return 'Enter a number';
-              if (n < minValue || n > maxValue) return 'Must be between $minValue and $maxValue';
-              return null;
-            },
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () {
-              if (formKey.currentState!.validate()) {
-                onConfirm(int.parse(controller.text.trim()));
-                Navigator.pop(ctx);
-              }
-            },
-            child: const Text('Apply'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-  }
-
-  // ────────────────────────────────────────────────────────────────────────────
   // TAB 3: Diagnostics (Daemon + Crash Reports)
   // ────────────────────────────────────────────────────────────────────────────
 
   Widget _buildDaemonTab() {
     final daemonService = Provider.of<DaemonService>(context);
+    final palette = AppPalette.of(context);
+    final statusColor = daemonService.isRunning ? palette.success : palette.danger;
+    final shieldColor = daemonService.isRunning
+        ? Theme.of(context).colorScheme.primary
+        : Theme.of(context).colorScheme.error;
 
     return Center(
       child: ConstrainedBox(
@@ -1210,15 +1179,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: (daemonService.isRunning ? Colors.teal : Colors.red)
-                            .withValues(alpha: 0.12),
+                        color: shieldColor.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Icon(
                         daemonService.isRunning
                             ? Icons.shield_rounded
                             : Icons.shield_outlined,
-                        color: daemonService.isRunning ? Colors.teal : Colors.red,
+                        color: shieldColor,
                         size: 32,
                       ),
                     ),
@@ -1241,15 +1209,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 8, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: (daemonService.isRunning
-                                          ? Colors.green
-                                          : Colors.red)
-                                      .withValues(alpha: 0.15),
+                                  color: statusColor.withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(6),
                                   border: Border.all(
-                                    color: daemonService.isRunning
-                                        ? Colors.green
-                                        : Colors.red,
+                                    color: statusColor,
                                     width: 1,
                                   ),
                                 ),
@@ -1260,9 +1223,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       width: 6,
                                       height: 6,
                                       decoration: BoxDecoration(
-                                        color: daemonService.isRunning
-                                            ? Colors.green
-                                            : Colors.red,
+                                        color: statusColor,
                                         shape: BoxShape.circle,
                                       ),
                                     ),
@@ -1274,9 +1235,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       style: TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.bold,
-                                        color: daemonService.isRunning
-                                            ? Colors.green.shade800
-                                            : Colors.red.shade800,
+                                        color: statusColor,
                                       ),
                                     ),
                                   ],
@@ -1324,7 +1283,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       // Stop button
                       FilledButton.icon(
                         style: FilledButton.styleFrom(
-                          backgroundColor: Colors.red.shade700,
+                          backgroundColor: Theme.of(context).colorScheme.error,
                           foregroundColor: Colors.white,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10),
@@ -1349,7 +1308,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       // Start button
                       FilledButton.icon(
                         style: FilledButton.styleFrom(
-                          backgroundColor: Colors.teal,
+                          backgroundColor: Theme.of(context).colorScheme.primary,
                           foregroundColor: Colors.white,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10),
@@ -1372,6 +1331,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ],
                   ],
+                ),
+
+                // ── Advanced: remove the background daemon ────────────────
+                const Divider(height: 28),
+                _sectionHeader('Advanced'),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: palette.danger.withValues(alpha: 0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.delete_forever_outlined,
+                        color: palette.danger, size: 20),
+                  ),
+                  title: Text(
+                    daemonService.canRemoveFiles
+                        ? 'Remove ScreenGuard background daemon'
+                        : 'Remove background service',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    daemonService.canRemoveFiles
+                        ? 'Stops the daemon, removes it from the login '
+                            'sequence and deletes the installed application '
+                            'files. Your tracking history is kept unless you '
+                            'ask for it to be deleted too.'
+                        : 'Stops the daemon and removes it from the login '
+                            'sequence. This is a system install, so the '
+                            'package files stay — remove the package with '
+                            'your package manager to delete those.',
+                    style: const TextStyle(fontSize: 12, height: 1.35),
+                  ),
+                  trailing: TextButton(
+                    onPressed: daemonService.isLoading
+                        ? null
+                        : () => _confirmRemoveDaemon(daemonService),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                    ),
+                    child: const Text('Remove'),
+                  ),
                 ),
               ],
             ),
@@ -1414,20 +1417,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.restore_outlined),
                   title: const Text(
-                    'Reset First-Run Setup Preference',
+                    'Show the first-run setup again',
                     style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
                   ),
                   subtitle: const Text(
-                    'Show the setup prompt dialog next time ScreenGuard opens without an active daemon.',
+                    'Re-open the screen where you choose background tracking and diagnostics. Useful if you want to change either decision.',
                     style: TextStyle(fontSize: 11.5),
                   ),
                   trailing: OutlinedButton(
                     onPressed: () {
-                      widget.api.policy.setSetting('daemon_initial_choice', '');
+                      widget.api.policy.setSetting('first_run_complete', '');
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Initial setup preference reset.'),
-                          duration: Duration(seconds: 2),
+                          content: Text(
+                              'First-run setup will be shown the next time ScreenGuard opens.'),
+                          duration: Duration(seconds: 3),
                         ),
                       );
                     },
@@ -1450,16 +1454,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Send Anonymous Diagnostics',
                     style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                   ),
-                  subtitle: const Text(
-                    'Transmit crash traces and a once-daily active-install ping to the developer via Sentry. Strictly anonymous — no screen-time data, app names, window titles, URLs, or account details are ever collected.',
-                    style: TextStyle(fontSize: 12),
+                  subtitle: Text(
+                    _crashReporterConfigured
+                        ? 'Transmit crash traces and a once-daily active-install ping to the developer via Sentry. Strictly anonymous — no screen-time data, app names, window titles, URLs, or account details are ever collected.'
+                        : 'This build was compiled without a diagnostics endpoint, so nothing is transmitted regardless of this switch.',
+                    style: const TextStyle(fontSize: 12),
                   ),
                   value: _crashReportingEnabled,
-                  onChanged: (val) {
-                    setState(() => _crashReportingEnabled = val);
-                    final reporter = CrashReporter();
-                    reporter.setReportingEnabled(val);
-                  },
+                  onChanged: _crashReporterConfigured
+                      ? (val) {
+                          setState(() => _crashReportingEnabled = val);
+                          final reporter = CrashReporter();
+                          reporter.setReportingEnabled(val);
+                        }
+                      : null,
                 ),
                 const Divider(height: 16),
                 Row(
@@ -1506,7 +1514,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                                 ? 'Diagnostic ping delivered to developer Sentry dashboard!'
                                                 : 'Failed to deliver ping. Check your internet connection.',
                                           ),
-                                          backgroundColor: ok ? Colors.teal : Colors.red,
+                                          backgroundColor: ok
+                                              ? Theme.of(context).colorScheme.primary
+                                              : Theme.of(context).colorScheme.error,
                                         ),
                                       );
                                     }
@@ -1526,7 +1536,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   leading: Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: (_crashCount > 0 ? Colors.red : Colors.green)
+                      color: (_crashCount > 0 ? palette.danger : palette.success)
                           .withValues(alpha: 0.1),
                       shape: BoxShape.circle,
                     ),
@@ -1534,7 +1544,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _crashCount > 0
                           ? Icons.bug_report_outlined
                           : Icons.check_circle_outline,
-                      color: _crashCount > 0 ? Colors.red : Colors.green,
+                      color: _crashCount > 0 ? palette.danger : palette.success,
                       size: 20,
                     ),
                   ),
@@ -1597,6 +1607,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildUpdatesTab() {
     final hasUpdate = _updateChecker.hasUpdate;
+    final palette = AppPalette.of(context);
+    final goodColor = palette.success;
     final latestVersion = _updateChecker.lastKnownVersion;
     final currentVersion = _updateChecker.currentVersion;
     final lastCheck = _updateChecker.lastCheckTime;
@@ -1636,7 +1648,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: (hasUpdate ? Colors.green : Theme.of(context).colorScheme.primary)
+                        color: (hasUpdate ? goodColor : Theme.of(context).colorScheme.primary)
                             .withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(14),
                       ),
@@ -1644,7 +1656,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         hasUpdate
                             ? Icons.system_update_alt_rounded
                             : Icons.check_circle_outline_rounded,
-                        color: hasUpdate ? Colors.green : Theme.of(context).colorScheme.primary,
+                        color: hasUpdate ? goodColor : Theme.of(context).colorScheme.primary,
                         size: 32,
                       ),
                     ),
@@ -1667,16 +1679,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: Colors.orange.withOpacity(0.15),
+                                    color: palette.warning.withValues(alpha: 0.15),
                                     borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(color: Colors.orange.shade300),
+                                    border: Border.all(color: palette.warning),
                                   ),
                                   child: Text(
                                     'BETA',
                                     style: TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.bold,
-                                      color: Colors.orange.shade800,
+                                      color: palette.warning,
                                     ),
                                   ),
                                 ),
@@ -1714,7 +1726,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.4),
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
@@ -1864,11 +1876,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 );
                               } else {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
+                                  SnackBar(
+                                    content: const Text(
                                       'Installation failed. Try downloading manually from GitHub.',
                                     ),
-                                    backgroundColor: Colors.red,
+                                    backgroundColor: Theme.of(context).colorScheme.error,
                                   ),
                                 );
                               }
@@ -1877,7 +1889,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           icon: const Icon(Icons.download_rounded, size: 18),
                           label: Text('Install v$latestVersion'),
                           style: FilledButton.styleFrom(
-                            backgroundColor: Colors.green,
+                            backgroundColor: goodColor,
                             foregroundColor: Colors.white,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10),
@@ -2102,7 +2114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg),
-        backgroundColor: error ? Colors.red : null,
+        backgroundColor: error ? Theme.of(context).colorScheme.error : null,
       ),
     );
   }
@@ -2150,7 +2162,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(action),
           ),
@@ -2243,6 +2256,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildDataTab() {
     final daemonService = Provider.of<DaemonService>(context);
+    final palette = AppPalette.of(context);
     final sortedDays = _dataDays.toList()..sort();
     return Center(
       child: ConstrainedBox(
@@ -2316,7 +2330,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(width: 12),
                     FilledButton(
                       style: FilledButton.styleFrom(
-                          backgroundColor: Colors.orange),
+                          backgroundColor: palette.warning),
                       onPressed:
                           (_dataBusy || _dataRange == null) ? null : _deleteRange,
                       child: _dataBusy
@@ -2367,7 +2381,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     alignment: Alignment.centerRight,
                     child: FilledButton(
                       style: FilledButton.styleFrom(
-                          backgroundColor: Colors.orange),
+                          backgroundColor: palette.warning),
                       onPressed: _dataBusy ? null : _deleteDays,
                       child: Text(
                           'Delete ${sortedDays.length} day${sortedDays.length == 1 ? '' : 's'}'),
@@ -2386,12 +2400,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   leading: Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.red.withValues(alpha: 0.1),
+                      color: palette.danger.withValues(alpha: 0.1),
                       shape: BoxShape.circle,
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.delete_forever_outlined,
-                      color: Colors.red,
+                      color: palette.danger,
                       size: 20,
                     ),
                   ),
@@ -2404,8 +2418,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12),
                   ),
                   trailing: FilledButton(
-                    style:
-                        FilledButton.styleFrom(backgroundColor: Colors.red),
+                    style: FilledButton.styleFrom(
+                        backgroundColor: Theme.of(context).colorScheme.error),
                     onPressed: (_dataBusy || _dataSessionCount == 0)
                         ? null
                         : _deleteAll,
@@ -2428,12 +2442,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _sectionCard({required List<Widget> children, EdgeInsetsGeometry? padding}) {
     return Card(
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: Theme.of(context).dividerColor.withOpacity(0.1)),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.lg)),
       child: Padding(
-        padding: padding ?? const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: padding ?? const EdgeInsets.all(AppSpacing.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: children,
@@ -2443,14 +2454,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _sectionHeader(String text) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 4, left: 4),
+      padding: const EdgeInsets.only(
+        top: AppSpacing.md,
+        bottom: AppSpacing.sm,
+        left: AppSpacing.xs,
+      ),
       child: Text(
         text,
-        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).colorScheme.primary,
-            ),
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w700,
+          color: theme.colorScheme.onSurface,
+        ),
       ),
     );
   }

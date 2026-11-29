@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:screenguard/services/app_version.dart';
 import 'package:screenguard/api/policy_api.dart';
 import 'package:screenguard/services/notification_service.dart';
+import 'package:screenguard/services/telemetry_preferences.dart';
 import 'package:screenguard/services/update_checker.dart';
 
 /// Remote feedback-request channel for ScreenGuard.
@@ -225,6 +226,11 @@ class FeedbackService {
   /// Returns `true` when a *new* request was stored — the caller may then
   /// notify the user.  Never throws.
   Future<bool> fetchAndStore() async {
+    // The feedback lookup is a network request to the project's website, so
+    // it follows the same switch as the crash diagnostics. Without this the
+    // first-run disclosure would promise an opt-out that does not cover it.
+    if (!TelemetryPreferences.isEnabled()) return false;
+
     final body = await _fetchDocument();
     policy.setSetting(keyLastCheck, DateTime.now().toIso8601String());
     if (body == null) return false;

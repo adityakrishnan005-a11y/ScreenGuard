@@ -1,0 +1,37 @@
+-------------------------------------------------------------------
+Timestamp: Sun Nov 29 16:45:00 UTC
+Author: Aditya Krishnan <aditya.krishnan005@gmail.com>
+Version: 1.2.0~beta1
+References: 17681af
+Comment:
+	Rebuilt the package from the upstream source tarball and addressed the
+	openSUSE review:
+	- The package is now built from source.  The digiwelld supervisor, the
+	  session, usage, policy and store workers, the process killer, the
+	  desktop notifier and the Cinnamon helper are compiled in %build with
+	  the distro's toolchain.
+	- Install into /usr/libexec/screenguard with relative symlinks in
+	  /usr/bin, instead of /opt/screenguard.
+	- The daemon is no longer enabled by the package.  Both systemd user
+	  units are installed, but the preset says "disable" and no XDG
+	  autostart entry is shipped; background tracking starts only when the
+	  user allows it on the first-run screen.
+	- %post no longer runs enable_fedora_a11y.sh.  It reloads the user
+	  manager and reconciles shadowed installs with migrate.sh.
+	- Dropped the removed screenguard-broker.service and
+	  screenguard-watchdog.
+	- Real dependencies for openSUSE: xdotool, xprop and bash.  The GTK and
+	  SQLite runtimes come in through the generated soname dependencies;
+	  at-spi2-core and python3 are Recommends, because openSUSE ships no
+	  python AT-SPI bindings and the helper degrades gracefully.
+	- The native helpers are built as position independent executables and
+	  stripped; the bundled shared libraries get the executable bit.
+	- The AT-SPI helper is installed without an interpreter line, because it
+	  is always started as "python3 <file>".  python3 therefore stays a
+	  soft dependency.
+	- Release: 1, no %global __os_install_post hack, no TODO markers.
+	- extension.js is installed 0644, like every other data file.
+	- The package carries no Sentry key, so it transmits nothing.
+	- rpmlint reports no findings: screenguard-rpmlintrc filters the four
+	  warnings that come out of the prebuilt Flutter bundle.
+-------------------------------------------------------------------

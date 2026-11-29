@@ -1,7 +1,7 @@
 name: screenguard
 arch: amd64
 platform: linux
-version: 1.1.2
+version: 1.2.0~beta1
 release: 1
 section: utils
 priority: optional
@@ -11,6 +11,12 @@ description: |
 vendor: ScreenGuard
 homepage: https://github.com/adityakrishnan005-a11y/ScreenGuard
 license: GPL-3.0
+
+# NOTE ON PRIVACY: the package installs the background daemon but never
+# enables or starts it.  There is no XDG autostart entry and the post-install
+# hook only applies the systemd preset, which says "disable".  Background
+# tracking starts when the user allows it on the application's first-run
+# screen.  The package also carries no Sentry key, so it transmits nothing.
 
 contents:
   - src: build/linux/x64/release/bundle/
@@ -34,34 +40,45 @@ contents:
   - src: /opt/screenguard/screenguard
     dst: /usr/bin/screenguard
     type: symlink
-  - src: build/linux/x64/release/bundle/screenguard-daemon
+  - src: /opt/screenguard/screenguard-daemon
     dst: /usr/bin/screenguard-daemon
-  - src: build/linux/x64/release/bundle/screenguard-watchdog
-    dst: /usr/bin/screenguard-watchdog
-  - src: build/linux/x64/release/bundle/screenguard-notify
+    type: symlink
+  - src: /opt/screenguard/digiwelld
+    dst: /usr/bin/digiwelld
+    type: symlink
+  - src: /opt/screenguard/digiwelld-session
+    dst: /usr/bin/digiwelld-session
+    type: symlink
+  - src: /opt/screenguard/digiwelld-usage
+    dst: /usr/bin/digiwelld-usage
+    type: symlink
+  - src: /opt/screenguard/digiwelld-policy
+    dst: /usr/bin/digiwelld-policy
+    type: symlink
+  - src: /opt/screenguard/digiwelld-store
+    dst: /usr/bin/digiwelld-store
+    type: symlink
+  - src: /opt/screenguard/screenguard-notify
     dst: /usr/bin/screenguard-notify
-  - src: build/linux/x64/release/bundle/screenguard-killer
+    type: symlink
+  - src: /opt/screenguard/screenguard-killer
     dst: /usr/bin/screenguard-killer
-  - src: build/linux/x64/release/bundle/screenguard-broker
-    dst: /usr/bin/screenguard-broker
-  - src: build/linux/x64/release/bundle/cinnamon_focus
-    dst: /usr/lib/screenguard/cinnamon_focus
+    type: symlink
+  - src: /opt/screenguard/cinnamon_focus
+    dst: /usr/bin/cinnamon_focus
+    type: symlink
+  - src: linux/digiwelld.service
+    dst: /usr/lib/systemd/user/digiwelld.service
   - src: linux/screenguard.service
     dst: /usr/lib/systemd/user/screenguard.service
-  - src: linux/screenguard-broker.service
-    dst: /usr/lib/systemd/user/screenguard-broker.service
   - src: linux/50-screenguard.preset
     dst: /usr/lib/systemd/user-preset/50-screenguard.preset
   - src: linux/screenguard.desktop
     dst: /usr/share/applications/screenguard.desktop
   - src: packaging/org.screenguard.ScreenGuard.appdata.xml
     dst: /usr/share/metainfo/org.screenguard.ScreenGuard.appdata.xml
-  - src: linux/screenguard-autostart.desktop
-    dst: /etc/xdg/autostart/screenguard-autostart.desktop
   - src: bin/active_window_helper.py
     dst: /usr/share/screenguard/active_window_helper.py
-  - src: tools/enable_fedora_a11y.sh
-    dst: /usr/share/screenguard/enable_fedora_a11y.sh
   - src: tools/migrate.sh
     dst: /usr/share/screenguard/migrate.sh
   - src: extension/metadata.json
@@ -70,11 +87,12 @@ contents:
     dst: /usr/share/gnome-shell/extensions/screenguard@screenguard.app/extension.js
 
 scripts:
-  postinstall: tools/enable_fedora_a11y.sh
+  postinstall: tools/package-postinstall.sh
 
 depends:
-  - python3
-  - python3-pyatspi
+  - gtk3
+  - sqlite-libs
   - xdotool
   - xprop
-  - sqlite-libs
+  - python3
+  - python3-pyatspi

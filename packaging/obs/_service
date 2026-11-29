@@ -1,12 +1,24 @@
 <!--
-  OBS source service: fetches the pinned release tarball into the package
-  directory at commit time. Bump the version here when a release is tagged,
-  then run: osc service runall
+  OBS source service: fetches the pinned source tarball into the package
+  directory at commit time.
+
+  The package is built from the *source* tarball, not from a prebuilt
+  release bundle: the tarball carries the complete application source tree
+  plus the two artifacts that need an SDK no distribution ships (the Flutter
+  GUI bundle and the Dart tracker daemon).  Everything that only needs a C
+  compiler is compiled by OBS itself, in %build.
+
+  To publish a new version:
+    1. ./tools/build-source-tarball.sh <version>
+    2. upload the tarball to the GitHub release, unchanged
+    3. bump the path below, the Version: in screenguard.spec and the
+       .changes entry
+    4. osc service runall && osc add / && osc addremove && osc commit
 -->
 <services>
   <service name="download_url" mode="manual">
     <param name="protocol">https</param>
     <param name="host">github.com</param>
-    <param name="path">/adityakrishnan005-a11y/ScreenGuard/releases/download/v1.1.2/screenguard-1.1.2-x86_64.tar.gz</param>
+    <param name="path">/adityakrishnan005-a11y/ScreenGuard/releases/download/v1.2.0-beta.1/screenguard-1.2.0~beta1-source.tar.gz</param>
   </service>
 </services>

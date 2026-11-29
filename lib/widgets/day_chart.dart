@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
+import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/utils/format.dart';
 
 class DayChart extends StatelessWidget {
@@ -22,13 +23,22 @@ class DayChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (data.isEmpty) {
-      return const Center(
-          child: Text('No weekly data yet', style: TextStyle(color: Colors.grey)));
+      return Center(
+        child: Text(
+          'No weekly data yet',
+          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+      );
     }
 
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final primaryColor = theme.colorScheme.primary;
+    final palette = AppPalette.of(context);
+    final barColor = palette.chartBar;
+    final selectedColor = isDark
+        ? Color.lerp(barColor, Colors.white, 0.3)!
+        : Color.lerp(barColor, Colors.black, 0.2)!;
+    final manyBars = data.length > 10;
 
     final groups = <BarChartGroupData>[];
     double maxRawY = 1.0;
@@ -50,14 +60,9 @@ class DayChart extends StatelessWidget {
         barRods: [
           BarChartRodData(
             toY: hours,
-            width: isSelected ? 20 : 16,
-            color: isSelected ? Colors.amber[700] : primaryColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
-            backDrawRodData: BackgroundBarChartRodData(
-              show: true,
-              toY: maxY,
-              color: primaryColor.withValues(alpha: 0.08),
-            ),
+            width: isSelected ? (manyBars ? 11 : 24) : (manyBars ? 8 : 18),
+            color: isSelected ? selectedColor : barColor,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
           )
         ],
       ));
@@ -125,6 +130,10 @@ class DayChart extends StatelessWidget {
               getTitlesWidget: (value, _) {
                 final idx = value.toInt();
                 if (idx < 0 || idx >= data.length) return const SizedBox.shrink();
+                final step = data.length > 20 ? 5 : (data.length > 10 ? 2 : 1);
+                if (step > 1 && idx % step != 0 && idx != data.length - 1) {
+                  return const SizedBox.shrink();
+                }
                 final item = data[idx];
                 final dt = item['date'] as DateTime? ?? DateTime.tryParse(item['d'] as String? ?? '');
                 final isSelected = _isSameDay(selectedDate, dt);
@@ -139,7 +148,7 @@ class DayChart extends StatelessWidget {
                       fontSize: 11,
                       fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                       color: isSelected
-                          ? Colors.amber[800]
+                          ? selectedColor
                           : (isDark ? Colors.grey[300] : Colors.grey[700]),
                     ),
                   ),

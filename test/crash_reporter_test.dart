@@ -43,6 +43,7 @@ void main() {
     return CrashReporter(
       dataDir: tmp.path,
       endpoint: 'http://127.0.0.1:${server.port}/api/0/store/',
+      key: 'test-key',
       channel: channel,
       clock: () => now,
     );

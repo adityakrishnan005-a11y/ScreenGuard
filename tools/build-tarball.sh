@@ -29,8 +29,14 @@ need flutter; need dart; need tar
 
 CC_BIN="cc"; command -v cc >/dev/null 2>&1 || CC_BIN="gcc"
 
+# The Sentry key and endpoint are build-time defines, never source. A build
+# without them transmits nothing.
+# shellcheck disable=SC1091
+. "$REPO_ROOT/tools/telemetry-build.sh"
+sg_load_telemetry_config "$REPO_ROOT"
+
 echo "[tarball] building Flutter release bundle..."
-(cd "$REPO_ROOT" && flutter build linux --release)
+(cd "$REPO_ROOT" && flutter build linux --release "${SG_DART_DEFINES[@]}")
 
 echo "[tarball] compiling background daemon..."
 dart compile exe "$REPO_ROOT/bin/daemon.dart" -o "$BUNDLE/screenguard-daemon"

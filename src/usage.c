@@ -1514,6 +1514,172 @@ static int usage_date_range(int fd) {
     return 0;
 }
 
+/* Range helpers: "from" and "to" are local calendar days supplied by the GUI
+ * as milliseconds; both are inclusive, exactly like DatabaseService. */
+static int usage_total_for_range(int fd, const jobject *args) {
+    long long from, to;
+    if (json_get_ll(args, "from", &from) != 0) {
+        reply(fd, "err missing-argument:from");
+        return -1;
+    }
+    if (json_get_ll(args, "to", &to) != 0) {
+        reply(fd, "err missing-argument:to");
+        return -1;
+    }
+    long long start = local_midnight_ms(from);
+    long long end = add_days_ms(local_midnight_ms(to), 1) - 1;
+    long long now = wall_ms();
+    long long effective_end = end < now ? end : now;
+
+    char where[512];
+    snprintf(where, sizeof where, "idle=0 AND " EXCLUDED_APPS
+             " AND started_at >= ? AND started_at <= ?");
+    long long prefix[1] = { effective_end };
+    long long suffix[2] = { start, effective_end };
+    long long total = 0;
+    if (sum_ms(where, prefix, 1, suffix, 2, &total) != 0)
+        return reply_db_error(fd);
+    reply(fd, "ok %lld", total);
+    return 0;
+}
+
+static int usage_daily_totals(int fd, const jobject *args) {
+    long long days = json_ll_or(args, "days", 7);
+    if (days < 1) days = 1;
+    if (days > 366) days = 366;
+
+    long long now = wall_ms();
+    long long today = local_midnight_ms(now);
+    long long start_window = add_days_ms(today, -(int)(days - 1));
+
+    char buf[MAX_RESPONSE];
+    sbuf b;
+    sb_init(&b, buf, sizeof buf);
+    sb_puts(&b, "[");
+    for (long long i = 0; i < days; i++) {
+        long long day_start = add_days_ms(start_window, (int)i);
+        long long day_end = add_days_ms(day_start, 1) - 1;
+        long long effective_end = day_end < now ? day_end : now;
+
+        char sql[1024];
+        snprintf(sql, sizeof sql,
+                 "SELECT COALESCE(SUM(CASE WHEN ended_at IS NULL "
+                 "THEN MAX(0, ? - started_at) ELSE duration_ms END), 0) AS t "
+                 "FROM sessions WHERE idle=0 AND " EXCLUDED_APPS
+                 " AND started_at >= ? AND started_at <= ?;");
+        sqlite3_stmt *st = NULL;
+        if (db_prepare(sql, &st) != 0) return reply_db_error(fd);
+        sqlite3_bind_int64(st, 1, effective_end);
+        sqlite3_bind_int64(st, 2, day_start);
+        sqlite3_bind_int64(st, 3, day_end);
+        int rc = sqlite3_step(st);
+        if (rc != SQLITE_ROW) {
+            sqlite3_finalize(st);
+            return reply_db_error(fd);
+        }
+        long long total = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+
+        char dk[16];
+        date_key(day_start, dk);
+        if (i) sb_puts(&b, ",");
+        sb_puts(&b, "{\"d\":");
+        sb_json_str(&b, dk);
+        sb_printf(&b, ",\"t\":%lld,\"date\":{\"__dt\":%lld}}", total,
+                  day_start);
+    }
+    sb_puts(&b, "]");
+    if (b.overflow) {
+        reply(fd, "err response-too-large");
+        return -1;
+    }
+    reply(fd, "ok %s", b.buf);
+    return 0;
+}
+
+static int usage_per_app_for_range(int fd, const jobject *args) {
+    long long from, to;
+    if (json_get_ll(args, "from", &from) != 0) {
+        reply(fd, "err missing-argument:from");
+        return -1;
+    }
+    if (json_get_ll(args, "to", &to) != 0) {
+        reply(fd, "err missing-argument:to");
+        return -1;
+    }
+    long long limit = json_ll_or(args, "limit", 10);
+    if (limit <= 0) limit = 1;
+    if (limit > MAX_LIMIT) limit = MAX_LIMIT;
+
+    long long start = local_midnight_ms(from);
+    long long end = add_days_ms(local_midnight_ms(to), 1) - 1;
+    long long now = wall_ms();
+    long long effective_end = end < now ? end : now;
+
+    char sql[1024];
+    snprintf(sql, sizeof sql,
+             "SELECT app, app_name, SUM(CASE WHEN ended_at IS NULL "
+             "THEN MAX(0, ? - started_at) ELSE duration_ms END) AS t "
+             "FROM sessions WHERE idle=0 AND " EXCLUDED_APPS
+             " AND started_at >= ? AND started_at <= ? "
+             "GROUP BY app ORDER BY t DESC LIMIT ?;");
+    sqlite3_stmt *st = NULL;
+    if (db_prepare(sql, &st) != 0) return reply_db_error(fd);
+    sqlite3_bind_int64(st, 1, effective_end);
+    sqlite3_bind_int64(st, 2, start);
+    sqlite3_bind_int64(st, 3, effective_end);
+    sqlite3_bind_int64(st, 4, limit);
+
+    char buf[MAX_RESPONSE];
+    sbuf b;
+    sb_init(&b, buf, sizeof buf);
+    sb_puts(&b, "[");
+    int first = 1;
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        if (!first) sb_puts(&b, ",");
+        sb_puts(&b, "{\"app\":");
+        sb_col_text(&b, st, 0);
+        sb_puts(&b, ",\"app_name\":");
+        sb_col_text(&b, st, 1);
+        sb_puts(&b, ",\"t\":");
+        sb_col_int(&b, st, 2);
+        sb_putc(&b, '}');
+        first = 0;
+    }
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) return reply_db_error(fd);
+    sb_puts(&b, "]");
+    if (b.overflow) {
+        reply(fd, "err response-too-large");
+        return -1;
+    }
+    reply(fd, "ok %s", b.buf);
+    return 0;
+}
+
+static int usage_completed_focus_range(int fd, const jobject *args) {
+    long long from, to;
+    if (json_get_ll(args, "from", &from) != 0) {
+        reply(fd, "err missing-argument:from");
+        return -1;
+    }
+    if (json_get_ll(args, "to", &to) != 0) {
+        reply(fd, "err missing-argument:to");
+        return -1;
+    }
+    long long start = local_midnight_ms(from);
+    long long end = add_days_ms(local_midnight_ms(to), 1) - 1;
+    long long total = 0;
+    long long params[2] = { start, end };
+    if (scalar_ll("SELECT COUNT(*) AS t FROM focus_sessions "
+                  "WHERE completed = 1 AND started_at >= ? "
+                  "AND started_at <= ?;", params, 2, &total) != 0)
+        return reply_db_error(fd);
+    reply(fd, "ok %lld", total);
+    return 0;
+}
+
 static void serve_usage(int fd, const char *method, const char *payload) {
     jobject args;
     if (!*payload) payload = "{}";
@@ -1574,6 +1740,14 @@ static void serve_usage(int fd, const char *method, const char *payload) {
         usage_last30(fd);
     } else if (!strcmp(method, "sessionDateRange")) {
         usage_date_range(fd);
+    } else if (!strcmp(method, "totalForRange")) {
+        usage_total_for_range(fd, &args);
+    } else if (!strcmp(method, "dailyTotals")) {
+        usage_daily_totals(fd, &args);
+    } else if (!strcmp(method, "perAppForRange")) {
+        usage_per_app_for_range(fd, &args);
+    } else if (!strcmp(method, "completedFocusSessionsInRange")) {
+        usage_completed_focus_range(fd, &args);
     } else {
         matched = 0;
     }

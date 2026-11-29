@@ -114,7 +114,6 @@ flutter344.buildFlutterApplication {
     # Helper script imported by the daemon (invoked with python3, which the
     # wrappers put on PATH with pyatspi available)
     install -Dm0644 bin/active_window_helper.py $out/app/screenguard/active_window_helper.py
-    install -Dm0644 tools/enable_fedora_a11y.sh $out/share/screenguard/enable_fedora_a11y.sh
     install -Dm0644 tools/migrate.sh $out/share/screenguard/migrate.sh
   '';
 

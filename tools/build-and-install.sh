@@ -63,8 +63,14 @@ log "using dart:   $DART"
 # ---------------------------------------------------------------------------
 # 2. Build Flutter GUI
 # ---------------------------------------------------------------------------
+# The Sentry key and endpoint are build-time defines, never source. A build
+# without them transmits nothing.
+# shellcheck disable=SC1091
+. "$REPO_ROOT/tools/telemetry-build.sh"
+sg_load_telemetry_config "$REPO_ROOT"
+
 log "building Flutter release bundle..."
-(cd "$REPO_ROOT" && "$FLUTTER" build linux --release)
+(cd "$REPO_ROOT" && "$FLUTTER" build linux --release "${SG_DART_DEFINES[@]}")
 
 # ---------------------------------------------------------------------------
 # 3. Compile daemon

@@ -6,6 +6,8 @@ import 'package:screenguard/services/app_resolver.dart';
 import 'package:screenguard/services/crash_reporter.dart';
 import 'package:screenguard/services/daemon_service.dart';
 import 'package:screenguard/services/theme_service.dart';
+import 'package:screenguard/theme/app_theme.dart';
+import 'package:screenguard/screens/first_run_screen.dart';
 import 'package:screenguard/screens/main_shell.dart';
 import 'package:screenguard/screens/times_up_screen.dart';
 import 'package:screenguard/screens/focus_block_screen.dart';
@@ -73,7 +75,7 @@ void main(List<String> args) {
   });
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends StatefulWidget {
   final String? timesUpApp;
   final String? focusBlockApp;
   final int? focusBlockPid;
@@ -88,44 +90,66 @@ class MyApp extends StatelessWidget {
   });
 
   @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> {
+  /// Null until the first-run decision has been made. The screen is shown
+  /// only once, on the very first launch of a fresh install.
+  bool? _firstRunDone;
+
+  @override
+  void initState() {
+    super.initState();
+    _firstRunDone = _readFirstRunState();
+  }
+
+  bool _readFirstRunState() {
+    try {
+      final api = Provider.of<ScreenGuardApi>(context, listen: false);
+      return api.policy.getSetting('first_run_complete') == '1';
+    } catch (_) {
+      // The broker is unreachable and the fallback cannot answer yet: show
+      // the first-run screen rather than skipping the consent decisions.
+      return false;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final themeService = Provider.of<ThemeService>(context);
-    Widget homeWidget = const MainShell();
+    Widget homeWidget;
 
-    if (timesUpApp != null && timesUpApp!.isNotEmpty) {
-      final meta = resolver.resolve(timesUpApp!);
-      homeWidget = TimesUpScreen(
-        app: timesUpApp!,
-        appName: meta.name,
-        pid: focusBlockPid,
+    if (_firstRunDone == false) {
+      homeWidget = FirstRunScreen(
+        onFinished: () => setState(() => _firstRunDone = true),
       );
-    } else if (focusBlockApp != null && focusBlockApp!.isNotEmpty) {
-      final meta = resolver.resolve(focusBlockApp!);
-      homeWidget = FocusBlockScreen(
-        app: focusBlockApp!,
-        appName: meta.name,
-        pid: focusBlockPid,
-      );
+    } else {
+      homeWidget = const MainShell();
+      if (widget.timesUpApp != null && widget.timesUpApp!.isNotEmpty) {
+        final meta = widget.resolver.resolve(widget.timesUpApp!);
+        homeWidget = TimesUpScreen(
+          app: widget.timesUpApp!,
+          appName: meta.name,
+          pid: widget.focusBlockPid,
+        );
+      } else if (widget.focusBlockApp != null &&
+          widget.focusBlockApp!.isNotEmpty) {
+        final meta = widget.resolver.resolve(widget.focusBlockApp!);
+        homeWidget = FocusBlockScreen(
+          app: widget.focusBlockApp!,
+          appName: meta.name,
+          pid: widget.focusBlockPid,
+        );
+      }
     }
 
     return MaterialApp(
       title: 'ScreenGuard',
       debugShowCheckedModeBanner: false,
       themeMode: themeService.themeMode,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.light,
-        ),
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.dark,
-        ),
-      ),
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
       home: homeWidget,
     );
   }

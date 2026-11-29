@@ -1,4 +1,14 @@
-# digiwelld owns the socket, the crash budget and the daemon, so it is the
-# unit to enable. screenguard.service stays installed as a manual fallback;
-# the two carry Conflicts= and can never run together.
-enable digiwelld.service
+# ScreenGuard's background tracking is opt-in.
+#
+# Both units are installed by the package, but they must stay off until the
+# user says so on the first-run screen: that screen is the only thing that
+# enables digiwelld.service.  The preset is what %systemd_user_post applies
+# (`systemctl --global preset`), so it has to say "disable" — an "enable"
+# line here would start the tracker for every user at login, without any
+# consent.
+#
+# digiwelld owns the socket, the crash budget and the daemon; screenguard.service
+# is the standalone fallback for installs without digiwelld.  The two carry
+# Conflicts= and can never run together.
+disable digiwelld.service
+disable screenguard.service
