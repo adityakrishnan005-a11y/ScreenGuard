@@ -164,11 +164,16 @@ navigation bar on compact ones, with shared max-width content framing. Dark
 mode, keyboard-friendly, and it plays nicely with Blur My Shell instead of
 fighting it.
 
+The layout is driven by width classes (compact / medium / expanded), not by a
+desktop check — so the same UI is already shaped for phones, tablets and TV
+screens, and is ready to be ported to mobile.
+
 ![Adaptive navigation — compact bottom bar vs expanded side rail](docs/assets/adaptive_nav.png)
 
 *One Today screen, two window widths. Below 700 px the four destinations move
 to a bottom bar; from 1100 px up they become a labelled side rail with the app
-brand. In between, the rail collapses to icons.*
+brand. In between, the rail collapses to icons. Same Flutter code, width-driven
+layout — ready to be ported to mobile.*
 
 ---
 
