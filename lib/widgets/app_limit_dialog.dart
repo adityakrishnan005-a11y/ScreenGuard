@@ -139,19 +139,19 @@ class _AppLimitDialogState extends State<AppLimitDialog> {
             onPressed: () {
               final api = Provider.of<ScreenGuardApi>(context, listen: false);
               api.policy.deleteAppLimit(widget.app);
-              Navigator.of(context).pop();
+              Navigator.of(context).pop(true);
             },
             child: const Text('Remove Limit'),
           ),
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(context).pop(false),
           child: const Text('Cancel'),
         ),
         FilledButton(
           onPressed: () {
             final api = Provider.of<ScreenGuardApi>(context, listen: false);
             api.policy.setAppLimit(widget.app, _selectedMs);
-            Navigator.of(context).pop();
+            Navigator.of(context).pop(true);
           },
           child: const Text('Save Limit'),
         ),
