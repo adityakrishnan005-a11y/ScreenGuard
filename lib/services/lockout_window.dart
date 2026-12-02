@@ -9,24 +9,12 @@ import 'dart:io';
 /// override-redirect window back to the window manager once it is mapped.
 ///
 /// So leaving the lockout ends the process instead of navigating inside it.
-/// The daemon relaunches the lockout window on the next poll if the condition
-/// is still true, which is exactly the relentless behaviour the lockout wants.
+/// There is deliberately no "open the dashboard from here" action: while the
+/// limit still applies the daemon would only cover it again on the next poll,
+/// and routing would paint the normal UI inside the kiosk window. The lockout
+/// is the popup, or nothing.
 class LockoutWindow {
   LockoutWindow._();
-
-  /// Leave the lockout and show the normal app (if it is installed).
-  static void toDashboard() {
-    try {
-      Process.start(
-        Platform.resolvedExecutable,
-        const <String>[],
-        mode: ProcessStartMode.detached,
-      );
-    } catch (_) {
-      // No usable executable path (e.g. tests): exiting is still correct.
-    }
-    exit(0);
-  }
 
   /// End this lockout window. The daemon decides whether to show another.
   static void close() => exit(0);

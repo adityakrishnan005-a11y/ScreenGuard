@@ -9,10 +9,11 @@ import 'package:screenguard/theme/app_theme.dart';
 /// Persistent focus-mode warning, mirroring TimesUpScreen.
 ///
 /// The daemon minimizes (never kills) a blocked app and launches this screen.
-/// Nothing is closed automatically: the user can take 1 minute to save work,
-/// close the app explicitly, or go back to the dashboard. Every action ends
-/// this kiosk process instead of navigating inside it — the daemon decides
-/// whether the block still applies and relaunches it if so.
+/// Nothing is closed automatically: the user can take 1 minute to save work or
+/// close the app explicitly. Every action ends this kiosk process instead of
+/// navigating inside it — the daemon decides whether the block still applies
+/// and relaunches it if so. There is no dashboard escape: the popup is the
+/// whole interface while the block holds.
 class FocusBlockScreen extends StatelessWidget {
   final String app;
   final String appName;
@@ -130,15 +131,6 @@ class FocusBlockScreen extends StatelessWidget {
                 ],
               );
             },
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Center(
-            child: TextButton.icon(
-              // Open a normal app window and end this overlay process.
-              onPressed: LockoutWindow.toDashboard,
-              icon: const Icon(Icons.dashboard_rounded),
-              label: const Text('Back to Dashboard'),
-            ),
           ),
         ],
       ),

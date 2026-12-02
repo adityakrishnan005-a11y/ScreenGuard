@@ -162,16 +162,6 @@ class TimesUpScreen extends StatelessWidget {
             icon: const Icon(Icons.close_rounded),
             label: const Text('Close App'),
           ),
-          const SizedBox(height: AppSpacing.xs),
-          Center(
-            child: TextButton.icon(
-              // Hand off to a fresh, normally-decorated app window and end
-              // this kiosk process — never route inside the overlay.
-              onPressed: LockoutWindow.toDashboard,
-              icon: const Icon(Icons.dashboard_rounded),
-              label: const Text('Back to Dashboard'),
-            ),
-          ),
         ],
       ),
     );

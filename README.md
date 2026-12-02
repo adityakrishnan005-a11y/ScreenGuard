@@ -143,10 +143,11 @@ then the three most used apps with their 7-day trends.*
 ### ⏰ Daily limits & the lockout screen
 
 Preset quotas (30m / 1h / 2h / 4h) or custom minutes, a 90 % warning
-notification, and a 100 % lockout screen with **Add 15 minutes**, **Edit
-Limit** and **Back to Dashboard**. It minimizes the offending window and
-puts the choice back in your hands — the extension will not let an external
-process dismiss it.
+notification, and a 100 % lockout screen with **+1 Min**, **+15 Min**,
+**Edit Limit** and **Close App**. It minimizes the offending window and puts
+the choice back in your hands — the extension will not let an external
+process dismiss it, and there is no dashboard escape while the limit applies:
+either you grant yourself more time, or you close the app.
 
 <!-- TODO: screenshot — the lockout overlay ("Time's up") over a dimmed
      desktop. This is the payoff moment of the whole app. -->
