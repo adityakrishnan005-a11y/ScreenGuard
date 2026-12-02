@@ -164,8 +164,11 @@ navigation bar on compact ones, with shared max-width content framing. Dark
 mode, keyboard-friendly, and it plays nicely with Blur My Shell instead of
 fighting it.
 
-<!-- TODO: screenshot — split capture of the side rail (expanded) vs the
-     bottom bar (compact) to show responsiveness in one image. -->
+![Adaptive navigation — compact bottom bar vs expanded side rail](docs/assets/adaptive_nav.png)
+
+*One Today screen, two window widths. Below 700 px the four destinations move
+to a bottom bar; from 1100 px up they become a labelled side rail with the app
+brand. In between, the rail collapses to icons.*
 
 ---
 
@@ -215,7 +218,7 @@ history.
 | **First-run consent** | — | **missing — high value** |
 | 7-Day Wrap | `7day_wrap*.png` | ✅ present — light + dark, top + detail |
 | **Lockout screen** | — | **missing — high value** |
-| **Adaptive rail vs bottom bar** | — | **missing** |
+| Adaptive rail vs bottom bar | `adaptive_nav.png` | ✅ present — compact + expanded in one image |
 | Settings → General / Limits / Updates / Data | `settings_*.png` | present |
 
 See [the screenshot wishlist](#screenshot-wishlist) at the bottom for what to
@@ -578,8 +581,8 @@ A wellbeing app sells itself with pictures. In rough priority order:
 4. **Lockout screen** ("Time's up") over a dimmed desktop — the payoff.
 5. ✅ **Reports** — light + dark captured and wired in. *(Day Detail ✅ done.)*
 6. ✅ **Focus Modes** — light + dark captured and wired in.
-7. **Adaptive navigation** — side rail (wide) vs bottom bar (compact) in one
-   split image.
+7. ✅ **Adaptive navigation** — side rail vs bottom bar split image captured
+   and wired in.
 8. **Settings → Diagnostics** with daemon Install / Start / Stop / Remove.
 9. *(Optional)* a 5-second GIF: pull-down header refresh, or a focus session
    minimizing a blocked app. Motion converts better than stills.
