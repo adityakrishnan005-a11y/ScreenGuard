@@ -124,9 +124,19 @@ screen time, a bar graph, your **Top Category** with its three apps, peak
 usage times across all screen time and per category, and your three most
 used apps. The notification is clickable and opens straight to the report.
 
-<!-- TODO: screenshot — the 7-Day Wrap card. This is the most shareable
-     screen in the app; consider also recording a short GIF of the
-     notification opening it. -->
+| Light | Dark |
+|---|---|
+| ![7-Day Wrap — light theme](docs/assets/7day_wrap.png) | ![7-Day Wrap — dark theme](docs/assets/7day_wrap_dark.png) |
+
+*7-Day Wrap — average daily screen time, the weekly bar graph, Top Category
+with its three apps, and peak usage times.*
+
+| Light | Dark |
+|---|---|
+| ![7-Day Wrap detail — light theme](docs/assets/7day_wrap_detail.png) | ![7-Day Wrap detail — dark theme](docs/assets/7day_wrap_detail_dark.png) |
+
+*Scrolled further: peak usage hours across all screen time and per category,
+then the three most used apps with their 7-day trends.*
 
 ---
 
@@ -203,7 +213,7 @@ history.
 | Daily limit dialog | `app_limit_dialog.png` | needs refresh |
 | Settings → Diagnostics | `settings_diagnostics.png` | needs refresh |
 | **First-run consent** | — | **missing — high value** |
-| **7-Day Wrap** | — | **missing — high value** |
+| 7-Day Wrap | `7day_wrap*.png` | ✅ present — light + dark, top + detail |
 | **Lockout screen** | — | **missing — high value** |
 | **Adaptive rail vs bottom bar** | — | **missing** |
 | Settings → General / Limits / Updates / Data | `settings_*.png` | present |
@@ -564,7 +574,7 @@ A wellbeing app sells itself with pictures. In rough priority order:
 1. **First-run consent screen** — the two switches (Background tracking,
    Privacy). This is the trust story; capture it at ~1440×900.
 2. ✅ **Today dashboard** — light + dark captured and wired in.
-3. **7-Day Wrap** card — the most shareable screen in the app.
+3. ✅ **7-Day Wrap** — light + dark captured and wired in.
 4. **Lockout screen** ("Time's up") over a dimmed desktop — the payoff.
 5. ✅ **Reports** — light + dark captured and wired in. *(Day Detail ✅ done.)*
 6. ✅ **Focus Modes** — light + dark captured and wired in.
