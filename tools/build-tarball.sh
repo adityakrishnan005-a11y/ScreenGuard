@@ -93,6 +93,15 @@ if pkg-config --exists gio-2.0 2>/dev/null; then
     || echo "[tarball] WARNING: notification helper build failed"
 fi
 
+echo "[tarball] compiling Cinnamon focus helper..."
+if pkg-config --exists gio-2.0 2>/dev/null; then
+  $CC_BIN -O2 -Wall -Wextra $(pkg-config --cflags --libs gio-2.0) -o "$BUNDLE/cinnamon_focus" "$REPO_ROOT/bin/cinnamon_focus.c" \
+    && echo "[tarball] cinnamon focus helper compiled ($(du -h "$BUNDLE/cinnamon_focus" | cut -f1))" \
+    || echo "[tarball] WARNING: cinnamon focus helper build failed"
+else
+  echo "[tarball] WARNING: no gio-2.0 — skipping cinnamon focus helper"
+fi
+
 echo "[tarball] compiling C process killer..."
 if command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; then
   CC_BIN="cc"; command -v cc >/dev/null 2>&1 || CC_BIN="gcc"
