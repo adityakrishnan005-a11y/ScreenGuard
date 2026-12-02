@@ -94,12 +94,12 @@ weekday/weekend averages, and a **time-of-day** rhythm chart. Tap a bar to
 open **Day Detail** for that specific day; tap a row to open that app's
 7-day history.
 
-<!-- TODO: screenshot — Reports with the multi-colour "By category" legend.
-     (Day Detail is captured below.) -->
+| Light | Dark |
+|---|---|
+| ![Reports — light theme](docs/assets/reports.png) | ![Reports — dark theme](docs/assets/reports_dark.png) |
 
-![Reports](docs/assets/reports.png)
-
-*Reports — 30-day trends, categories and time of day.*
+*Reports — 7-day and 30-day trends, weighted category bars, daily screen time,
+time-of-day rhythm and most used apps, in both themes. (Day Detail is below.)*
 
 **Day Detail** — tap any day to open its full breakdown: total time, idle and
 app switches, weighted category bars with per-category app lists, and the most
@@ -198,7 +198,7 @@ history.
 | Today (ring + deltas) | `dashboard.png` · `dashboard_dark.png` | ✅ refreshed for 1.2 — light + dark |
 | Day Detail (full breakdown) | `day_detail.png` · `day_detail_dark.png` | ✅ present — light + dark |
 | Focus Modes | `focus_mode.png` · `focus_mode_dark.png` | ✅ refreshed for 1.2 — light + dark |
-| Reports (categories) | `reports.png` | needs refresh for 1.2 UI |
+| Reports (categories) | `reports.png` · `reports_dark.png` | ✅ refreshed for 1.2 — light + dark |
 | Per-app detail | `app_detail.png` | needs refresh |
 | Daily limit dialog | `app_limit_dialog.png` | needs refresh |
 | Settings → Diagnostics | `settings_diagnostics.png` | needs refresh |
@@ -566,7 +566,7 @@ A wellbeing app sells itself with pictures. In rough priority order:
 2. ✅ **Today dashboard** — light + dark captured and wired in.
 3. **7-Day Wrap** card — the most shareable screen in the app.
 4. **Lockout screen** ("Time's up") over a dimmed desktop — the payoff.
-5. **Reports** with the multi-colour category legend. *(Day Detail ✅ done.)*
+5. ✅ **Reports** — light + dark captured and wired in. *(Day Detail ✅ done.)*
 6. ✅ **Focus Modes** — light + dark captured and wired in.
 7. **Adaptive navigation** — side rail (wide) vs bottom bar (compact) in one
    split image.
