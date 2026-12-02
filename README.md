@@ -60,13 +60,12 @@ yesterday deltas, an interactive week/day breakdown, and per-app drill-down.
 Pull down and the header lowers, the title enlarges, and the data refreshes
 silently — no spinner, ever.
 
-<!-- TODO: hero screenshot — new Today dashboard with the screen-time ring,
-     delta badges and the week bar chart. docs/assets/dashboard.png may be
-     the pre-refresh capture; replace it. -->
+| Light | Dark |
+|---|---|
+| ![ScreenGuard Today — light theme](docs/assets/dashboard.png) | ![ScreenGuard Today — dark theme](docs/assets/dashboard_dark.png) |
 
-![ScreenGuard Dashboard](docs/assets/dashboard.png)
-
-*Dashboard — today's screen time, goal progress and per-app breakdown.*
+*Today — screen-time ring, delta badges, this-week bars and app share, in both
+themes. The dark capture shows the pull-down header expanded.*
 
 ---
 
@@ -78,12 +77,12 @@ horizontally scrollable app picker with `<` / `>` arrows, and a strict
 auto-close option that closes (not just minimizes) a blocked app when it
 pokes its head up.
 
-<!-- TODO: screenshot — Focus screen showing two profiles side by side
-     (e.g. "Me time" and "Work time") with the compact app picker. -->
+| Light | Dark |
+|---|---|
+| ![Focus Mode — light theme](docs/assets/focus_mode.png) | ![Focus Mode — dark theme](docs/assets/focus_mode_dark.png) |
 
-![Focus Mode](docs/assets/focus_mode.png)
-
-*Focus Mode — Pomodoro timer, cycles and the distraction blocklist.*
+*Focus Mode — profile picker, Pomodoro ring, timer presets, and the searchable
+app blocklist with list/grid toggle.*
 
 ---
 
@@ -95,12 +94,22 @@ weekday/weekend averages, and a **time-of-day** rhythm chart. Tap a bar to
 open **Day Detail** for that specific day; tap a row to open that app's
 7-day history.
 
-<!-- TODO: screenshots — Reports with the multi-colour "By category" legend,
-     and the Day Detail screen opened from a bar double-tap. -->
+<!-- TODO: screenshot — Reports with the multi-colour "By category" legend.
+     (Day Detail is captured below.) -->
 
 ![Reports](docs/assets/reports.png)
 
 *Reports — 30-day trends, categories and time of day.*
+
+**Day Detail** — tap any day to open its full breakdown: total time, idle and
+app switches, weighted category bars with per-category app lists, and the most
+used apps with their 7-day history.
+
+| Light | Dark |
+|---|---|
+| ![Day Detail — light theme](docs/assets/day_detail.png) | ![Day Detail — dark theme](docs/assets/day_detail_dark.png) |
+
+*Day Detail — the full breakdown for a single day, in both themes.*
 
 ![Per-app detail](docs/assets/app_detail.png)
 
@@ -186,18 +195,18 @@ history.
 
 | Screen | Asset | Status |
 |---|---|---|
-| Today (ring + deltas) | `docs/assets/dashboard.png` | needs refresh for 1.2 UI |
-| Reports (categories) | `docs/assets/reports.png` | needs refresh for 1.2 UI |
-| Per-app detail | `docs/assets/app_detail.png` | needs refresh |
-| Focus Modes | `docs/assets/focus_mode.png` | needs refresh |
-| Daily limit dialog | `docs/assets/app_limit_dialog.png` | needs refresh |
-| Settings → Diagnostics | `docs/assets/settings_diagnostics.png` | needs refresh |
+| Today (ring + deltas) | `dashboard.png` · `dashboard_dark.png` | ✅ refreshed for 1.2 — light + dark |
+| Day Detail (full breakdown) | `day_detail.png` · `day_detail_dark.png` | ✅ present — light + dark |
+| Focus Modes | `focus_mode.png` · `focus_mode_dark.png` | ✅ refreshed for 1.2 — light + dark |
+| Reports (categories) | `reports.png` | needs refresh for 1.2 UI |
+| Per-app detail | `app_detail.png` | needs refresh |
+| Daily limit dialog | `app_limit_dialog.png` | needs refresh |
+| Settings → Diagnostics | `settings_diagnostics.png` | needs refresh |
 | **First-run consent** | — | **missing — high value** |
 | **7-Day Wrap** | — | **missing — high value** |
-| **Day Detail** | — | **missing** |
 | **Lockout screen** | — | **missing — high value** |
 | **Adaptive rail vs bottom bar** | — | **missing** |
-| Settings → General / Limits / Updates / Data | `docs/assets/settings_*.png` | present |
+| Settings → General / Limits / Updates / Data | `settings_*.png` | present |
 
 See [the screenshot wishlist](#screenshot-wishlist) at the bottom for what to
 capture and how.
@@ -554,13 +563,11 @@ A wellbeing app sells itself with pictures. In rough priority order:
 
 1. **First-run consent screen** — the two switches (Background tracking,
    Privacy). This is the trust story; capture it at ~1440×900.
-2. **Today dashboard** with the screen-time ring, goal thresholds and delta
-   badges — the hero image. Replace `docs/assets/dashboard.png`.
+2. ✅ **Today dashboard** — light + dark captured and wired in.
 3. **7-Day Wrap** card — the most shareable screen in the app.
 4. **Lockout screen** ("Time's up") over a dimmed desktop — the payoff.
-5. **Reports** with the multi-colour category legend + **Day Detail** opened
-   from a bar double-tap (two shots, or one GIF of the transition).
-6. **Focus Modes** showing two profiles and the compact app picker.
+5. **Reports** with the multi-colour category legend. *(Day Detail ✅ done.)*
+6. ✅ **Focus Modes** — light + dark captured and wired in.
 7. **Adaptive navigation** — side rail (wide) vs bottom bar (compact) in one
    split image.
 8. **Settings → Diagnostics** with daemon Install / Start / Stop / Remove.
