@@ -18,6 +18,10 @@
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="ScreenGuard app icon">
+<meta property="og:video" content="https://adityakrishnan005-a11y.github.io/ScreenGuard/videos/screenguard-demo.mp4">
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="1920">
+<meta property="og:video:height" content="1080">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="ScreenGuard — Digital Wellbeing for Linux">
 <meta name="twitter:description" content="Screen time tracking, daily app limits and Focus Mode for Linux. GNOME Wayland and X11. Local-first, GPL-3.0.">
@@ -42,6 +46,20 @@
     "https://adityakrishnan005-a11y.github.io/ScreenGuard/screenshots/reports.png",
     "https://adityakrishnan005-a11y.github.io/ScreenGuard/screenshots/focus_mode.png"
   ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoObject",
+  "name": "ScreenGuard — 60-second tour",
+  "description": "A real 60-second run through ScreenGuard on GNOME Wayland: screen time tracking, daily app limits, the lockout screen, and Focus Mode.",
+  "thumbnailUrl": "https://adityakrishnan005-a11y.github.io/ScreenGuard/videos/screenguard-demo-poster.jpg",
+  "uploadDate": "2026-12-02",
+  "duration": "PT60S",
+  "contentUrl": "https://adityakrishnan005-a11y.github.io/ScreenGuard/videos/screenguard-demo.mp4",
+  "embedUrl": "https://adityakrishnan005-a11y.github.io/ScreenGuard/#video",
+  "publisher": { "@type": "Organization", "name": "ScreenGuard", "url": "https://adityakrishnan005-a11y.github.io/ScreenGuard/" }
 }
 </script>
 <style>
@@ -248,6 +266,16 @@
   }
   .demo-note{color:var(--muted);font-size:13px;margin-top:14px}
 
+  /* video tour */
+  .dark .kicker{color:#5eead4}
+  .dark .lead{color:var(--dark-muted)}
+  .player{position:relative;margin-top:34px;border-radius:18px;overflow:hidden;border:1px solid rgba(148,197,210,.22);background:#000;box-shadow:0 44px 100px rgba(0,0,0,.5)}
+  .player video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#000}
+  .player-tag{position:absolute;top:14px;left:14px;z-index:1;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;color:#062026;background:linear-gradient(120deg,#67e8f9,#5eead4);padding:6px 10px;border-radius:999px;pointer-events:none}
+  .player-cap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:14px;font-size:13px;color:var(--dark-muted)}
+  .player-cap b{color:var(--dark-ink);font-weight:600}
+  .player-cap a{color:#5eead4;text-decoration:underline;text-underline-offset:2px}
+
   /* sample donut */
   .sample{display:grid;grid-template-columns:260px 1fr;gap:34px;align-items:center;margin-top:30px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:26px;box-shadow:0 8px 24px rgba(11,29,34,.05)}
   .sample svg{width:100%;height:auto;display:block}
@@ -370,6 +398,7 @@
     </a>
     <nav class="nav" aria-label="Main">
       <a href="#features">How it works</a>
+      <a href="#video">Watch</a>
       <a href="#screenshots">Screenshots</a>
       <a href="#demo">Demo</a>
       <a href="#install">Install</a>
@@ -392,7 +421,7 @@
         <p class="lede">ScreenGuard is a free, local-first digital wellbeing app for Linux. It tracks the apps you actually use, caps the ones that eat your day, and blocks the rest during Focus Mode — natively on GNOME Wayland and every X11 desktop.</p>
         <div class="cta">
           <a class="btn primary" href="#install">Install for Linux →</a>
-          <a class="btn" href="#features">See how it works ↓</a>
+          <a class="btn" href="#video">Watch the 60-second tour ▶</a>
         </div>
         <p class="meta">Free · GPL-3.0 · APT, Copr, Arch, openSUSE, Nix</p>
         <div class="pills">
@@ -442,6 +471,28 @@
       <a href="#focus"><b>04</b> Focus on purpose</a>
     </div>
   </div>
+
+  <!-- Video tour -->
+  <section class="dark section" id="video">
+    <div class="wrap">
+      <p class="kicker">60-second tour</p>
+      <h2 class="h2">Watch it hold the line.<span class="serif">Real app, real limits, no mockups.</span></h2>
+      <p class="lead" style="margin-top:18px">A single day on GNOME Wayland: tracking the apps you actually use, setting a daily limit, hitting the lockout, then starting a Focus session.</p>
+
+      <div class="player">
+        <span class="player-tag">60 sec</span>
+        <video id="tour" controls playsinline preload="none" poster="videos/screenguard-demo-poster.jpg" width="1920" height="1080" aria-label="ScreenGuard 60-second tour: screen time, app limits, lockout and Focus Mode">
+          <source src="videos/screenguard-demo.webm" type="video/webm">
+          <source src="videos/screenguard-demo.mp4" type="video/mp4">
+          <p>Your browser can't play this video. <a href="videos/screenguard-demo.mp4">Download the MP4</a>.</p>
+        </video>
+      </div>
+      <p class="player-cap">
+        <span><b>ScreenGuard</b> — Today, Limits, Lockout, Focus Mode</span>
+        <span>1080p · 60 s · <a href="videos/screenguard-demo.mp4" download>Download MP4</a></span>
+      </p>
+    </div>
+  </section>
 
   <!-- A closer look -->
   <section class="paper section" id="features">
