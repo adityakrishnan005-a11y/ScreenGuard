@@ -201,13 +201,17 @@ class FeedbackService {
   }
 
   /// Fetch the document only when the minimum gap since the last check has
-  /// passed.  Returns `true` when a new request was stored.
+  /// passed.  Returns `true` when a new request was stored.  Never throws.
   Future<bool> checkIfDue() async {
-    final last = DateTime.tryParse(lastCheckTime);
-    if (last != null && DateTime.now().difference(last) < minimumGap) {
+    try {
+      final last = DateTime.tryParse(lastCheckTime);
+      if (last != null && DateTime.now().difference(last) < minimumGap) {
+        return false;
+      }
+      return await checkNow();
+    } catch (_) {
       return false;
     }
-    return checkNow();
   }
 
   /// Fetch the document right now, ignoring the minimum gap, and notify the
@@ -231,36 +235,42 @@ class FeedbackService {
     // first-run disclosure would promise an opt-out that does not cover it.
     if (!TelemetryPreferences.isEnabled()) return false;
 
-    final body = await _fetchDocument();
-    policy.setSetting(keyLastCheck, DateTime.now().toIso8601String());
-    if (body == null) return false;
+    try {
+      final body = await _fetchDocument();
+      policy.setSetting(keyLastCheck, DateTime.now().toIso8601String());
+      if (body == null) return false;
 
-    final prompt = _selectPrompt(body);
-    if (prompt == null) return false;
+      final prompt = _selectPrompt(body);
+      if (prompt == null) return false;
 
-    final id = (prompt['id'] as String?)?.trim() ?? '';
-    if (id.isEmpty) return false;
+      final id = (prompt['id'] as String?)?.trim() ?? '';
+      if (id.isEmpty) return false;
 
-    final changed = id != storedPromptId;
-    policy.setSetting(keyPromptJson, jsonEncode(prompt));
-    policy.setSetting(keyPromptId, id);
-    return changed;
+      final changed = id != storedPromptId;
+      policy.setSetting(keyPromptJson, jsonEncode(prompt));
+      policy.setSetting(keyPromptId, id);
+      return changed;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Tell the user a request is waiting.  Called by the daemon.
   Future<void> notifyIfNew() async {
-    final prompt = activePrompt;
-    if (prompt == null) return;
-    final title = (prompt['title'] as String?)?.trim() ?? '';
-    if (title.isEmpty) return;
-    await NotificationService.show(
-      policy: policy,
-      eventKey: 'feedback',
-      title: 'ScreenGuard — $title',
-      body: 'Open ScreenGuard to see the request.',
-      icon: 'screenguard',
-      playSound: false,
-    );
+    try {
+      final prompt = activePrompt;
+      if (prompt == null) return;
+      final title = (prompt['title'] as String?)?.trim() ?? '';
+      if (title.isEmpty) return;
+      await NotificationService.show(
+        policy: policy,
+        eventKey: 'feedback',
+        title: 'ScreenGuard — $title',
+        body: 'Open ScreenGuard to see the request.',
+        icon: 'screenguard',
+        playSound: false,
+      );
+    } catch (_) {}
   }
 
   // ── Internals ───────────────────────────────────────────────────────────

@@ -66,7 +66,11 @@ class _FirstRunScreenState extends State<FirstRunScreen> {
     }
 
     if (_installDaemon) {
-      await _daemonService.startDaemon(enableAutostart: _startAtLogin);
+      if (_daemonService.isServiceInstalled) {
+        await _daemonService.startDaemon(enableAutostart: _startAtLogin);
+      } else {
+        await _daemonService.installDaemon(enableAutostart: _startAtLogin);
+      }
       _api.policy.setSetting(
         'daemon_initial_choice',
         _startAtLogin ? 'autostart' : 'session_only',

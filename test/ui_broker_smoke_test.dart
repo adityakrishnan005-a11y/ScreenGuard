@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
 import 'package:screenguard/api/screenguard_api.dart';
+import 'package:screenguard/api/transport.dart';
 import 'package:screenguard/screens/focus_screen.dart';
 import 'package:screenguard/screens/reports_screen.dart';
 import 'package:screenguard/services/db.dart';
@@ -147,5 +148,52 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });
+
+    testWidgets(
+        'the focus screen survives transient policy-unavailable errors',
+        (tester) async {
+      final dir = Directory.systemTemp.createTempSync('screenguard_policy_down_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+
+      final db = DatabaseService();
+      db.init(path: '${dir.path}/usage.db');
+      addTearDown(db.db.dispose);
+
+      final fallback = ScreenGuardApi.forGui(db: db, brokerSocket: deadSocket);
+      final transport = _ToggleablePolicyFailureTransport(fallback.transport);
+      final api = ScreenGuardApi.fromTransport(transport);
+
+      // Start with policy unavailable during initial mount and first ticks.
+      transport.policyDown = true;
+      await tester.pumpWidget(host(api, const FocusScreen()));
+      await tester.pump(const Duration(seconds: 2));
+
+      // Policy comes back; the next 1s timer tick recovers the modes cleanly.
+      transport.policyDown = false;
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Me time'), findsWidgets);
+      expect(find.text('Work time'), findsWidgets);
+
+      // Transient outage mid-session does not crash the 1s polling timer.
+      transport.policyDown = true;
+      await tester.pump(const Duration(seconds: 2));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
   });
+}
+
+class _ToggleablePolicyFailureTransport implements Transport {
+  _ToggleablePolicyFailureTransport(this._inner);
+  final Transport _inner;
+  bool policyDown = false;
+
+  @override
+  Object? call(String domain, String method, Map<String, Object?> args) {
+    if (policyDown && domain == 'policy') {
+      throw TransportException('policy-unavailable');
+    }
+    return _inner.call(domain, method, args);
+  }
 }

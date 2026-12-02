@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:screenguard/screens/app_detail.dart';
+import 'package:screenguard/screens/day_detail_screen.dart';
+import 'package:screenguard/screens/wrap_report_screen.dart';
 import 'package:screenguard/services/app_icon.dart';
 import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/theme/app_theme.dart';
@@ -11,6 +14,8 @@ import 'package:screenguard/utils/format.dart';
 import 'package:screenguard/widgets/app_list.dart';
 import 'package:screenguard/widgets/app_section.dart';
 import 'package:screenguard/widgets/day_chart.dart';
+import 'package:screenguard/widgets/delta_badge.dart';
+import 'package:screenguard/widgets/report_cards.dart';
 
 /// Samsung Digital Wellbeing-style trends screen: a rolling summary, a daily
 /// bar chart and the most-used apps for the selected period.
@@ -26,9 +31,17 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   List<Map<String, dynamic>> _daily = [];
   List<Map<String, dynamic>> _perApp = [];
+  List<Map<String, dynamic>> _categories = [];
+  Map<String, dynamic> _timeOfDay = const {};
   int _total = 0;
+  int _previousTotalMs = 0;
+  int _idleMs = 0;
   int _focusSessions = 0;
+  int _focusMinutes = 0;
+  int _appSwitches = 0;
+  int _unlockCount = 0;
   int _goal = 0;
+  String? _selectedCategory;
   StreamSubscription? _sub;
 
   int get _days => _periodIndex == 0 ? 7 : 30;
@@ -55,18 +68,117 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final today = DateTime(now.year, now.month, now.day);
     final from = today.subtract(Duration(days: _days - 1));
 
+    final daily = api.usage.dailyTotals(days: _days);
+    final goal = api.policy.getDailyGoalMs();
+
+    Map<String, dynamic>? detail;
+    try {
+      detail = api.usage.detailedReport(from, today);
+    } catch (_) {
+      detail = null;
+    }
+
+    if (detail != null) {
+      final rawApps = ((detail['apps'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => m.cast<String, dynamic>())
+          .toList();
+      final rawCats = ((detail['categories'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => m.cast<String, dynamic>())
+          .toList();
+      final rawTod = detail['timeOfDay'] is Map
+          ? (detail['timeOfDay'] as Map).cast<String, dynamic>()
+          : const <String, dynamic>{};
+
+      setState(() {
+        _daily = daily;
+        _total = (detail!['totalMs'] as num?)?.toInt() ?? 0;
+        _previousTotalMs = (detail['previousTotalMs'] as num?)?.toInt() ?? 0;
+        _idleMs = (detail['idleMs'] as num?)?.toInt() ?? 0;
+        _focusSessions = (detail['focusSessions'] as num?)?.toInt() ?? 0;
+        _focusMinutes = (detail['focusMinutes'] as num?)?.toInt() ?? 0;
+        _appSwitches = (detail['appSwitches'] as num?)?.toInt() ?? 0;
+        _unlockCount = (detail['unlockCount'] as num?)?.toInt() ?? 0;
+        _perApp = rawApps;
+        _categories = rawCats;
+        _timeOfDay = rawTod;
+        if (_selectedCategory != null &&
+            !_categories.any((c) => c['category'] == _selectedCategory)) {
+          _selectedCategory = null;
+        }
+        _goal = goal;
+      });
+      return;
+    }
+
     setState(() {
-      _daily = api.usage.dailyTotals(days: _days);
+      _daily = daily;
       _total = api.usage.totalForRange(from, today);
-      _perApp = api.usage.perAppForRange(from, today, limit: 10);
+      _previousTotalMs = 0;
+      _idleMs = 0;
+      _perApp = api.usage.perAppForRange(from, today, limit: 20);
+      _categories = const [];
+      _timeOfDay = const {};
       _focusSessions = api.usage.completedFocusSessionsInRange(from, today);
-      _goal = api.policy.getDailyGoalMs();
+      _focusMinutes = 0;
+      _appSwitches = 0;
+      _unlockCount = 0;
+      _selectedCategory = null;
+      _goal = goal;
     });
+  }
+
+  String _formatAppName(String appId, String? rawName) {
+    if (rawName != null && rawName.trim().isNotEmpty && rawName != appId) {
+      return rawName.trim();
+    }
+    return appId;
+  }
+
+  ({int weekdayAvg, int weekendAvg, DateTime? lightestDay, int lightestMs})
+      _dayBreakdownStats() {
+    var weekdayTotal = 0;
+    var weekdayCount = 0;
+    var weekendTotal = 0;
+    var weekendCount = 0;
+    DateTime? lightestDay;
+    var lightestMs = 1 << 50;
+
+    for (final row in _daily) {
+      final rawDate = row['date'];
+      final dt = rawDate is DateTime
+          ? rawDate
+          : (rawDate is String ? DateTime.tryParse(rawDate) : null);
+      final ms = (row['t'] as num?)?.toInt() ?? 0;
+      if (dt == null) continue;
+      if (dt.weekday >= DateTime.monday && dt.weekday <= DateTime.friday) {
+        weekdayTotal += ms;
+        weekdayCount++;
+      } else {
+        weekendTotal += ms;
+        weekendCount++;
+      }
+      if (ms > 0 && ms < lightestMs) {
+        lightestMs = ms;
+        lightestDay = dt;
+      }
+    }
+
+    return (
+      weekdayAvg: weekdayCount > 0 ? weekdayTotal ~/ weekdayCount : 0,
+      weekendAvg: weekendCount > 0 ? weekendTotal ~/ weekendCount : 0,
+      lightestDay: lightestDay,
+      lightestMs: lightestDay == null ? 0 : lightestMs,
+    );
   }
 
   void _setPeriod(int index) {
     if (index == _periodIndex) return;
-    setState(() => _periodIndex = index);
+    setState(() {
+      _periodIndex = index;
+      _selectedCategory = null;
+    });
     _load();
   }
 
@@ -109,110 +221,195 @@ class _ReportsScreenState extends State<ReportsScreen> {
   @override
   Widget build(BuildContext context) {
     final average = _total ~/ _days;
-    final maxApp = _perApp.isEmpty ? 0 : ((_perApp.first['t'] as int?) ?? 0);
+    final dayStats = _dayBreakdownStats();
+    final visibleApps = _selectedCategory == null
+        ? _perApp
+        : _perApp
+            .where((app) => app['category'] == _selectedCategory)
+            .toList();
+    final maxApp =
+        visibleApps.isEmpty ? 0 : ((visibleApps.first['t'] as int?) ?? 0);
     final palette = AppPalette.of(context);
+    final comparisonLabel = _periodIndex == 0 ? 'vs prev 7d' : 'vs prev 30d';
+    final focusSubtitle = _focusMinutes > 0
+        ? '${formatDuration(_focusMinutes * 60000)} · $_focusSessions sessions'
+        : '$_focusSessions completed';
 
     return AppScrollView(
       onRefresh: () async => _load(),
-      children: [
-        AppPageHeader(
-          title: 'Reports',
-          subtitle: 'Trends for the ${_periodLabel.toLowerCase()}',
-          actions: [
-            SegmentedButton<int>(
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: 0, label: Text('Week')),
-                ButtonSegment(value: 1, label: Text('30 days')),
-              ],
-              selected: {_periodIndex},
-              onSelectionChanged: (selection) => _setPeriod(selection.first),
-              style: ButtonStyle(
-                visualDensity: VisualDensity.compact,
-                shape: WidgetStatePropertyAll(
-                  RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
+      header: AppPageHeader(
+        title: 'Reports',
+        subtitle: 'Trends for the ${_periodLabel.toLowerCase()}',
+        actions: [
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SegmentedButton<int>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('Week')),
+                  ButtonSegment(value: 1, label: Text('30 days')),
+                ],
+                selected: {_periodIndex},
+                onSelectionChanged: (selection) => _setPeriod(selection.first),
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  shape: WidgetStatePropertyAll(
+                    RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
+              FilledButton.tonalIcon(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const WrapReportScreen(),
+                  ),
+                ),
+                icon: const Icon(Icons.auto_graph_rounded, size: 18),
+                label: const Text('7-Day Wrap'),
+                style: ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  shape: WidgetStatePropertyAll(
+                    RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      children: [
         const SizedBox(height: AppSpacing.xl),
 
         // ── Summary ────────────────────────────────────────────────────────
         AppSectionCard(
           padding: const EdgeInsets.all(AppSpacing.xl),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 720;
-              final tiles = <Widget>[
-                AppStatTile(
-                  icon: Icons.today_rounded,
-                  label: 'Daily average',
-                  value: formatDuration(average),
-                ),
-                AppStatTile(
-                  icon: Icons.timelapse_rounded,
-                  label: 'Total screen time',
-                  value: formatDuration(_total),
-                ),
-                AppStatTile(
-                  icon: Icons.trending_up_rounded,
-                  label: 'Busiest day',
-                  value:
-                      '${_shortDate(_bestDay)} · ${formatDuration(_bestDayMs)}',
-                  accent: palette.warning,
-                ),
-                AppStatTile(
-                  icon: Icons.center_focus_strong_rounded,
-                  label: 'Focus sessions',
-                  value: '$_focusSessions completed',
-                  accent: palette.success,
-                ),
-              ];
-
-              if (wide) {
-                return Row(
-                  children: [
-                    for (var i = 0; i < tiles.length; i++) ...[
-                      Expanded(child: tiles[i]),
-                      if (i != tiles.length - 1)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.lg,
-                          ),
-                          child: SizedBox(
-                            height: 44,
-                            child: VerticalDivider(
-                              width: 1,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .outlineVariant
-                                  .withValues(alpha: 0.5),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ],
-                );
-              }
-
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  for (var i = 0; i < tiles.length; i++) ...[
-                    tiles[i],
-                    if (i != tiles.length - 1)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: AppSpacing.md),
-                        child: Divider(),
-                      ),
-                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _periodLabel.toUpperCase(),
+                          style:
+                              Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    letterSpacing: 0.9,
+                                    fontWeight: FontWeight.w700,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(
+                          '${formatDuration(average)} / day',
+                          style: Theme.of(context)
+                              .textTheme
+                              .headlineMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.5,
+                              ),
+                        ),
+                        const SizedBox(height: AppSpacing.xxs),
+                        Text(
+                          _idleMs > 0
+                              ? 'Total ${formatDuration(_total)} active · ${formatDuration(_idleMs)} away'
+                              : 'Total ${formatDuration(_total)} across $_activeDays active ${_activeDays == 1 ? 'day' : 'days'}',
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  DeltaBadge(
+                    current: _total,
+                    previous: _previousTotalMs,
+                    comparison: comparisonLabel,
+                  ),
                 ],
-              );
-            },
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: AppSpacing.lg),
+                child: Divider(),
+              ),
+              Wrap(
+                spacing: AppSpacing.xl,
+                runSpacing: AppSpacing.md,
+                children: [
+                  AppStatTile(
+                    icon: Icons.trending_up_rounded,
+                    label: 'Busiest day',
+                    value: _bestDayMs > 0
+                        ? '${_shortDate(_bestDay)} · ${formatDuration(_bestDayMs)}'
+                        : '—',
+                    accent: palette.warning,
+                  ),
+                  if (dayStats.lightestDay != null &&
+                      dayStats.lightestDay != _bestDay)
+                    AppStatTile(
+                      icon: Icons.trending_down_rounded,
+                      label: 'Lightest day',
+                      value:
+                          '${_shortDate(dayStats.lightestDay!)} · ${formatDuration(dayStats.lightestMs)}',
+                      accent: palette.success,
+                    ),
+                  AppStatTile(
+                    icon: Icons.center_focus_strong_rounded,
+                    label: 'Focus time',
+                    value: focusSubtitle,
+                    accent: palette.success,
+                  ),
+                  AppStatTile(
+                    icon: Icons.swap_horiz_rounded,
+                    label: 'App switches',
+                    value: '$_appSwitches',
+                    accent: palette.chartBar,
+                  ),
+                  if (_unlockCount > 0)
+                    AppStatTile(
+                      icon: Icons.lock_open_rounded,
+                      label: 'Unlocks & wakes',
+                      value: '$_unlockCount',
+                      accent: palette.colorAt(1),
+                    ),
+                  if (dayStats.weekdayAvg > 0 || dayStats.weekendAvg > 0)
+                    AppStatTile(
+                      icon: Icons.date_range_rounded,
+                      label: 'Weekday / Weekend',
+                      value:
+                          '${formatDuration(dayStats.weekdayAvg)} / ${formatDuration(dayStats.weekendAvg)}',
+                      accent: palette.colorAt(0),
+                    ),
+                ],
+              ),
+            ],
           ),
+        ),
+        const SizedBox(height: AppSpacing.lg),
+
+        // ── Category breakdown ─────────────────────────────────────────────
+        ReportCategoryCard(
+          categories: _categories,
+          totalMs: _total,
+          selectedCategory: _selectedCategory,
+          onSelectCategory: (cat) => setState(() => _selectedCategory = cat),
+          formatAppName: _formatAppName,
         ),
         const SizedBox(height: AppSpacing.lg),
 
@@ -236,7 +433,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         ),
                         const SizedBox(height: AppSpacing.xxs),
                         Text(
-                          '$_activeDays active ${_activeDays == 1 ? 'day' : 'days'} out of $_days',
+                          '$_activeDays active ${_activeDays == 1 ? 'day' : 'days'} out of $_days · Double-tap a bar for details',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: Theme.of(context).colorScheme.onSurfaceVariant,
                               ),
@@ -256,11 +453,22 @@ class _ReportsScreenState extends State<ReportsScreen> {
               const SizedBox(height: AppSpacing.lg),
               SizedBox(
                 height: 220,
-                child: DayChart(data: _daily),
+                child: DayChart(
+                  data: _daily,
+                  onDayDoubleTapped: (date) => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => DayDetailScreen(date: date),
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
         ),
+        const SizedBox(height: AppSpacing.lg),
+
+        // ── Time of day ───────────────────────────────────────────────────
+        ReportTimeOfDayCard(timeOfDay: _timeOfDay),
         const SizedBox(height: AppSpacing.lg),
 
         // ── Goal adherence ────────────────────────────────────────────────
@@ -275,8 +483,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
         // ── Top apps ──────────────────────────────────────────────────────
         AppSectionHeader(
-          title: 'Most used apps',
-          subtitle: _periodLabel,
+          title: _selectedCategory == null
+              ? 'Most used apps'
+              : '$_selectedCategory apps',
+          subtitle: _selectedCategory == null
+              ? '$_periodLabel · Tap a category above to filter'
+              : '$_periodLabel · ${visibleApps.length} shown',
+          trailing: _selectedCategory == null
+              ? null
+              : TextButton(
+                  onPressed: () => setState(() => _selectedCategory = null),
+                  child: const Text('Show all'),
+                ),
           padding: const EdgeInsets.fromLTRB(
             AppSpacing.xs,
             AppSpacing.sm,
@@ -286,7 +504,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ),
         AppSectionCard(
           padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-          child: _perApp.isEmpty
+          child: visibleApps.isEmpty
               ? Padding(
                   padding: const EdgeInsets.all(AppSpacing.xl),
                   child: Center(
@@ -300,18 +518,33 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 )
               : Column(
                   children: [
-                    for (var i = 0; i < _perApp.length; i++) ...[
+                    for (var i = 0; i < visibleApps.length; i++) ...[
                       AppListTile(
-                        name: _perApp[i]['app_name'] as String? ??
-                            _perApp[i]['app'] as String,
-                        ms: (_perApp[i]['t'] as int?) ?? 0,
+                        name: _formatAppName(
+                          visibleApps[i]['app'] as String,
+                          visibleApps[i]['app_name'] as String?,
+                        ),
+                        category: visibleApps[i]['category'] as String?,
+                        ms: (visibleApps[i]['t'] as int?) ?? 0,
                         maxMs: maxApp,
                         color: palette.colorAt(i),
-                        iconPath:
-                            AppIconService.resolve(_perApp[i]['app'] as String),
+                        iconPath: AppIconService.resolve(
+                            visibleApps[i]['app'] as String),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => AppDetailScreen(
+                              app: visibleApps[i]['app'] as String,
+                              name: _formatAppName(
+                                visibleApps[i]['app'] as String,
+                                visibleApps[i]['app_name'] as String?,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      if (i != _perApp.length - 1)
-                        const Divider(indent: AppSpacing.lg, endIndent: AppSpacing.lg),
+                      if (i != visibleApps.length - 1)
+                        const Divider(
+                            indent: AppSpacing.lg, endIndent: AppSpacing.lg),
                     ],
                   ],
                 ),

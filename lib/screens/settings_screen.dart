@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:screenguard/services/crash_reporter.dart';
+import 'package:screenguard/services/d_version.dart';
 import 'package:screenguard/services/daemon_service.dart';
 import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/services/feedback_service.dart';
@@ -12,6 +13,7 @@ import 'package:screenguard/screens/crash_reports_screen.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/ui/adaptive.dart';
 import 'package:screenguard/widgets/app_section.dart';
+import 'package:screenguard/widgets/daemon_status_banner.dart';
 
 class SettingsScreen extends StatefulWidget {
   final ScreenGuardApi api;
@@ -184,13 +186,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  daemonService.canRemoveFiles
-                      ? 'This will stop the daemon, take it out of the login '
-                          'sequence and delete the installed application files '
-                          '(${daemonService.installKind}).'
-                      : 'This will stop the daemon and take it out of the '
-                          'login sequence. The package files stay — remove '
-                          'the package with your package manager for those.',
+                  'This will stop the daemon, disable its systemd user '
+                  'service and remove it from the login sequence '
+                  '(${daemonService.installKind}). The ScreenGuard UI and '
+                  'shipped binaries stay intact so you can reinstall the '
+                  'daemon from here anytime.',
                   style: const TextStyle(fontSize: 13, height: 1.4),
                 ),
                 const SizedBox(height: 12),
@@ -208,15 +208,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Sessions, app usage and focus history are removed for '
                     'good. Leave this off to keep your data.',
                     style: TextStyle(fontSize: 11.5, height: 1.3),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'ScreenGuard will close when this is done.',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontStyle: FontStyle.italic,
-                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                   ),
                 ),
               ],
@@ -247,15 +238,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Removed: $removed. Closing ScreenGuard…'),
+        content: Text('Removed: $removed. ScreenGuard UI remains installed.'),
         duration: const Duration(seconds: 4),
       ),
     );
-
-    // The application files may be gone by now, so leave cleanly instead of
-    // letting a half-removed install crash on the way out.
-    await Future.delayed(const Duration(milliseconds: 400));
-    exit(0);
   }
 
   Future<void> _pickCustomAudio() async {
@@ -1230,8 +1216,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     const SizedBox(width: 5),
                                     Text(
                                       daemonService.isRunning
-                                          ? 'RUNNING'
-                                          : 'STOPPED',
+                                          ? 'RUNNING (${DVersion.label})'
+                                          : daemonService.hasIncompatibleRunningDaemon
+                                              ? 'INCOMPATIBLE'
+                                              : daemonService.isInstalled
+                                                  ? 'STOPPED'
+                                                  : 'NOT INSTALLED',
                                       style: TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.bold,
@@ -1246,8 +1236,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(height: 6),
                           Text(
                             daemonService.isRunning
-                                ? 'The background daemon is actively tracking your screen time and enforcing focus mode & app limits.'
-                                : 'The background daemon is inactive. Screen time tracking, daily limits, and focus mode blocking are currently paused.',
+                                ? 'The background daemon (${DVersion.label}) is actively tracking your screen time and enforcing focus mode & app limits.'
+                                : daemonService.hasIncompatibleRunningDaemon
+                                    ? 'An older or incompatible background daemon is running. ScreenGuard requires daemon ${DVersion.label} — stop the old daemon before installing or starting.'
+                                    : !daemonService.hasCompatibleBinaries
+                                        ? 'Compatible background daemon binaries (${DVersion.label}) were not found alongside the UI. Reinstall the matching bundle or package.'
+                                        : !daemonService.isServiceInstalled
+                                            ? 'The background daemon service is not installed. Click Install Daemon below to set it up and start tracking.'
+                                            : 'The background daemon is inactive. Screen time tracking, daily limits, and focus mode blocking are currently paused.',
                             style: TextStyle(
                               fontSize: 12.5,
                               color: Theme.of(context)
@@ -1305,77 +1301,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         label: const Text('Restart Daemon'),
                       ),
                     ] else ...[
-                      // Start button
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Theme.of(context).colorScheme.primary,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                      if (daemonService.hasIncompatibleRunningDaemon)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.error,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
+                          onPressed: () =>
+                              daemonService.stopIncompatibleDaemon(),
+                          icon: const Icon(Icons.stop_circle_outlined, size: 20),
+                          label: const Text('Stop Old Daemon'),
                         ),
-                        onPressed: () => daemonService.startDaemon(enableAutostart: false),
-                        icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                        label: const Text('Start Daemon (For Now)'),
-                      ),
-                      // Start and enable autostart
-                      FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                      if (!daemonService.hasCompatibleBinaries)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.error,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
+                          onPressed: () =>
+                              showDaemonInstallDialog(context, daemonService),
+                          icon: const Icon(
+                              Icons.download_for_offline_outlined, size: 20),
+                          label: const Text('How to Install'),
+                        )
+                      else if (!daemonService.isServiceInstalled)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.primary,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () => daemonService.installDaemon(),
+                          icon: const Icon(
+                              Icons.download_for_offline_outlined, size: 20),
+                          label: const Text('Install Daemon'),
+                        )
+                      else if (!daemonService.hasIncompatibleRunningDaemon) ...[
+                        // Start button
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.primary,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () =>
+                              daemonService.startDaemon(enableAutostart: false),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                          label: const Text('Start Daemon (For Now)'),
                         ),
-                        onPressed: () => daemonService.startDaemon(enableAutostart: true),
-                        icon: const Icon(Icons.all_inclusive_rounded, size: 20),
-                        label: const Text('Start & Enable Autostart'),
-                      ),
+                        // Start and enable autostart
+                        FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () =>
+                              daemonService.startDaemon(enableAutostart: true),
+                          icon: const Icon(Icons.all_inclusive_rounded, size: 20),
+                          label: const Text('Start & Enable Autostart'),
+                        ),
+                      ],
                     ],
                   ],
                 ),
 
                 // ── Advanced: remove the background daemon ────────────────
-                const Divider(height: 28),
-                _sectionHeader('Advanced'),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: palette.danger.withValues(alpha: 0.1),
-                      shape: BoxShape.circle,
+                if (daemonService.isServiceInstalled) ...[
+                  const Divider(height: 28),
+                  _sectionHeader('Advanced'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: palette.danger.withValues(alpha: 0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(Icons.delete_forever_outlined,
+                          color: palette.danger, size: 20),
                     ),
-                    child: Icon(Icons.delete_forever_outlined,
-                        color: palette.danger, size: 20),
-                  ),
-                  title: Text(
-                    daemonService.canRemoveFiles
-                        ? 'Remove ScreenGuard background daemon'
-                        : 'Remove background service',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w600, fontSize: 14),
-                  ),
-                  subtitle: Text(
-                    daemonService.canRemoveFiles
-                        ? 'Stops the daemon, removes it from the login '
-                            'sequence and deletes the installed application '
-                            'files. Your tracking history is kept unless you '
-                            'ask for it to be deleted too.'
-                        : 'Stops the daemon and removes it from the login '
-                            'sequence. This is a system install, so the '
-                            'package files stay — remove the package with '
-                            'your package manager to delete those.',
-                    style: const TextStyle(fontSize: 12, height: 1.35),
-                  ),
-                  trailing: TextButton(
-                    onPressed: daemonService.isLoading
-                        ? null
-                        : () => _confirmRemoveDaemon(daemonService),
-                    style: TextButton.styleFrom(
-                      foregroundColor: Theme.of(context).colorScheme.error,
+                    title: const Text(
+                      'Remove ScreenGuard background daemon',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                     ),
-                    child: const Text('Remove'),
+                    subtitle: const Text(
+                      'Stops the daemon and removes its systemd service and '
+                      'login autostart entry. The ScreenGuard UI and shipped '
+                      'binaries stay intact so you can reinstall the daemon '
+                      'from here anytime.',
+                      style: TextStyle(fontSize: 12, height: 1.35),
+                    ),
+                    trailing: TextButton(
+                      onPressed: daemonService.isLoading
+                          ? null
+                          : () => _confirmRemoveDaemon(daemonService),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Theme.of(context).colorScheme.error,
+                      ),
+                      child: const Text('Remove'),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
             const SizedBox(height: 16),
@@ -1408,7 +1450,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12),
                   ),
                   value: daemonService.isAutostartEnabled,
-                  onChanged: daemonService.isLoading
+                  onChanged: (!daemonService.isInstalled ||
+                          daemonService.isLoading)
                       ? null
                       : (val) => daemonService.setAutostart(val),
                 ),

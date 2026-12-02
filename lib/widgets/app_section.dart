@@ -1,74 +1,153 @@
+import 'dart:ui' show lerpDouble;
+
 import 'package:flutter/material.dart';
 
 import 'package:screenguard/theme/app_theme.dart';
 
 /// A page title block used by every tab: large title, quiet subtitle and an
 /// optional set of trailing actions that wraps on narrow windows.
+///
+/// When [expandProgress] rises from `0.0` to `1.0` (during a pull-down at the
+/// top of [AppScrollView]), the heading lowers, the title grows larger and
+/// both title and subtitle glide toward the horizontal center.
 class AppPageHeader extends StatelessWidget {
   const AppPageHeader({
     super.key,
     required this.title,
     this.subtitle,
     this.actions = const [],
+    this.expandProgress = 0.0,
   });
 
   final String title;
   final String? subtitle;
   final List<Widget> actions;
+  final double expandProgress;
+
+  AppPageHeader copyWith({double? expandProgress}) {
+    return AppPageHeader(
+      key: key,
+      title: title,
+      subtitle: subtitle,
+      actions: actions,
+      expandProgress: expandProgress ?? this.expandProgress,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final p = Curves.easeOut.transform(expandProgress.clamp(0.0, 1.0));
+    final baseTitleStyle = theme.textTheme.headlineMedium ??
+        const TextStyle(fontSize: 28, fontWeight: FontWeight.w700);
+    final baseSize = baseTitleStyle.fontSize ?? 28.0;
+    final titleFontSize = lerpDouble(baseSize, baseSize * 1.32, p)!;
+    final titleLetterSpacing = lerpDouble(-0.6, -0.9, p)!;
+    final alignX = lerpDouble(-1.0, 0.0, p)!;
+    final topDrop = p * 52.0;
+    final bottomPad = p * 14.0;
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 620 && actions.isNotEmpty;
         final heading = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              title,
-              style: theme.textTheme.headlineMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.6,
+            Align(
+              alignment: Alignment(alignX, 0.0),
+              child: Text(
+                title,
+                textAlign: p > 0.5 ? TextAlign.center : TextAlign.start,
+                style: baseTitleStyle.copyWith(
+                  fontSize: titleFontSize,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: titleLetterSpacing,
+                ),
               ),
             ),
             if (subtitle != null) ...[
               const SizedBox(height: AppSpacing.xxs),
-              Text(
-                subtitle!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+              Align(
+                alignment: Alignment(alignX, 0.0),
+                child: Text(
+                  subtitle!,
+                  textAlign: p > 0.5 ? TextAlign.center : TextAlign.start,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
           ],
         );
 
+        if (actions.isEmpty) {
+          return Padding(
+            padding: EdgeInsets.only(top: topDrop, bottom: bottomPad),
+            child: heading,
+          );
+        }
+
         if (compact) {
           return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              heading,
+              Padding(
+                padding: EdgeInsets.only(top: topDrop, bottom: bottomPad),
+                child: heading,
+              ),
               const SizedBox(height: AppSpacing.md),
-              Wrap(spacing: AppSpacing.sm, runSpacing: AppSpacing.sm, children: actions),
+              Align(
+                alignment: Alignment(alignX, 0.0),
+                child: Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
+                  alignment: p > 0.5 ? WrapAlignment.center : WrapAlignment.start,
+                  children: actions,
+                ),
+              ),
             ],
           );
         }
 
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(child: heading),
-            if (actions.isNotEmpty) ...[
+        final actionWrap = Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          alignment: WrapAlignment.end,
+          children: actions,
+        );
+
+        if (p == 0.0) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: heading),
               const SizedBox(width: AppSpacing.lg),
-              Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.sm,
-                alignment: WrapAlignment.end,
-                children: actions,
-              ),
+              actionWrap,
             ],
+          );
+        }
+
+        final clearProgress = (p / 0.65).clamp(0.0, 1.0);
+        final rightReserve = (1.0 - clearProgress) *
+            (constraints.maxWidth * 0.35).clamp(0.0, 220.0);
+
+        return Stack(
+          children: [
+            Padding(
+              padding: EdgeInsets.only(
+                top: topDrop,
+                bottom: bottomPad,
+                right: rightReserve,
+              ),
+              child: heading,
+            ),
+            Positioned(
+              top: 0,
+              right: 0,
+              child: actionWrap,
+            ),
           ],
         );
       },

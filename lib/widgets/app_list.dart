@@ -15,6 +15,7 @@ class AppListTile extends StatelessWidget {
   final Color color;
   final VoidCallback? onTap;
   final String? iconPath;
+  final String? category;
 
   const AppListTile({
     super.key,
@@ -24,6 +25,7 @@ class AppListTile extends StatelessWidget {
     this.color = AppTheme.seed,
     this.onTap,
     this.iconPath,
+    this.category,
   });
 
   Widget _letterAvatar(Color color, String initial) {
@@ -83,12 +85,26 @@ class AppListTile extends StatelessWidget {
       title: Row(
         children: [
           Expanded(
-            child: Text(
-              name,
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  name,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (category != null && category!.isNotEmpty)
+                  Text(
+                    category!,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              ],
             ),
           ),
           const SizedBox(width: AppSpacing.sm),

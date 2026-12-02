@@ -197,6 +197,45 @@ class DatabaseService {
     _migrateCorruptedAppNames();
     _purgeDesktopShellSessions();
     _pruneEvents(keepDays: eventRetentionDays);
+    _ensureInstallAnchor();
+  }
+
+  void _ensureInstallAnchor() {
+    try {
+      final existing = db.select(
+        "SELECT value FROM settings WHERE key = 'installed_at_ms';",
+      );
+      if (existing.isNotEmpty && existing.first['value'] != null) return;
+      var anchor = DateTime.now().millisecondsSinceEpoch;
+      final minRows = db.select(
+        'SELECT MIN(started_at) AS m FROM sessions WHERE started_at > 0;',
+      );
+      final earliest = minRows.first['m'] as int?;
+      if (earliest != null && earliest > 0 && earliest < anchor) {
+        anchor = earliest;
+      }
+      db.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('installed_at_ms', ?);",
+        [anchor.toString()],
+      );
+    } catch (_) {}
+  }
+
+  /// Install anchor timestamp (`installed_at_ms`) matching C `getInstallMs`.
+  int getInstallMs() {
+    final existing = db.select(
+      "SELECT value FROM settings WHERE key = 'installed_at_ms';",
+    );
+    if (existing.isNotEmpty && existing.first['value'] != null) {
+      final parsed = int.tryParse(existing.first['value'].toString());
+      if (parsed != null && parsed > 0) return parsed;
+    }
+    final minRows = db.select(
+      'SELECT MIN(started_at) AS m FROM sessions WHERE started_at > 0;',
+    );
+    final earliest = minRows.first['m'] as int?;
+    if (earliest != null && earliest > 0) return earliest;
+    return DateTime.now().millisecondsSinceEpoch;
   }
 
   /// Event kinds. Events are the *transition* stream (what changed and when),
@@ -982,12 +1021,24 @@ class DatabaseService {
   ///
   /// The window is clamped to [1, maxDailyTotalsDays] so the broker and the
   /// in-process fallback answer the same range for any input.
-  List<Map<String, dynamic>> dailyTotals({int days = 7}) {
-    days = days.clamp(1, maxDailyTotalsDays);
+  List<Map<String, dynamic>> dailyTotals({
+    int days = 7,
+    DateTime? from,
+    DateTime? to,
+  }) {
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final startDay = today.subtract(Duration(days: days - 1));
     final nowMs = now.millisecondsSinceEpoch;
+    DateTime startDay;
+    if (from != null && to != null) {
+      startDay = DateTime(from.year, from.month, from.day);
+      final endDay = DateTime(to.year, to.month, to.day);
+      final span = endDay.difference(startDay).inDays + 1;
+      days = span.clamp(1, maxDailyTotalsDays);
+    } else {
+      days = days.clamp(1, maxDailyTotalsDays);
+      final today = DateTime(now.year, now.month, now.day);
+      startDay = today.subtract(Duration(days: days - 1));
+    }
     final result = <Map<String, dynamic>>[];
 
     for (var i = 0; i < days; i++) {
@@ -1036,6 +1087,435 @@ class DatabaseService {
       [start, end],
     );
     return rows.first['t'] as int;
+  }
+
+  /// Detailed range summary mirroring C `usage detailedReport` for in-process
+  /// / test fallback when no `digiwelld` broker socket is attached.
+  Map<String, dynamic> detailedReport(DateTime from, DateTime to) {
+    final fromDay = DateTime(from.year, from.month, from.day);
+    final toDay = DateTime(to.year, to.month, to.day);
+    final start = fromDay.millisecondsSinceEpoch;
+    final endRaw = DateTime(to.year, to.month, to.day, 23, 59, 59, 999)
+        .millisecondsSinceEpoch;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final effectiveEnd = endRaw < nowMs ? endRaw : nowMs;
+
+    final spanDays = (toDay.difference(fromDay).inDays + 1).clamp(1, 3660);
+    final prevStart = fromDay.subtract(Duration(days: spanDays)).millisecondsSinceEpoch;
+    final prevEnd = start - 1;
+
+    int sumActive(int a, int b) {
+      if (b < a) return 0;
+      final r = db.select(
+        "SELECT COALESCE(SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END), 0) AS t FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ?;",
+        [b, a, b],
+      );
+      return (r.first['t'] as int?) ?? 0;
+    }
+
+    final totalMs = sumActive(start, effectiveEnd);
+    final previousTotalMs = sumActive(prevStart, prevEnd);
+
+    final idleRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            'SELECT COALESCE(SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END), 0) AS t FROM sessions WHERE idle=1 AND started_at >= ? AND started_at <= ?;',
+            [effectiveEnd, start, effectiveEnd],
+          );
+    final idleMs = idleRows.isEmpty ? 0 : ((idleRows.first['t'] as int?) ?? 0);
+
+    final focusRows = db.select(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(duration_minutes), 0) AS mins FROM focus_sessions WHERE completed = 1 AND started_at >= ? AND started_at <= ?;',
+      [start, endRaw],
+    );
+    final focusSessions = (focusRows.first['cnt'] as int?) ?? 0;
+    final focusMinutes = (focusRows.first['mins'] as int?) ?? 0;
+
+    final switchRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            "SELECT COUNT(*) AS cnt FROM events WHERE kind = 'session.open' AND at >= ? AND at <= ?;",
+            [start, effectiveEnd],
+          );
+    final appSwitches =
+        switchRows.isEmpty ? 0 : ((switchRows.first['cnt'] as int?) ?? 0);
+
+    final unlockRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            "SELECT COUNT(*) AS cnt FROM events WHERE kind IN ('unlock', 'resume') AND at >= ? AND at <= ?;",
+            [start, effectiveEnd],
+          );
+    final unlockCount =
+        unlockRows.isEmpty ? 0 : ((unlockRows.first['cnt'] as int?) ?? 0);
+
+    final desktopMap = _loadDesktopCategoryMap();
+    final apps = <Map<String, dynamic>>[];
+    final catMap = <String, _CatAccum>{};
+
+    int morningMs = 0;
+    int afternoonMs = 0;
+    int eveningMs = 0;
+    int nightMs = 0;
+    if (effectiveEnd >= start) {
+      final sessRows = db.select(
+        "SELECT app, started_at, ended_at, duration_ms FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ?;",
+        [start, effectiveEnd],
+      );
+      for (final row in sessRows) {
+        final appId = (row['app'] as String?) ?? '';
+        final sAt = (row['started_at'] as int?) ?? 0;
+        final eAt = row['ended_at'] as int?;
+        final dur = eAt == null
+            ? (effectiveEnd - sAt).clamp(0, 1 << 50)
+            : ((row['duration_ms'] as int?) ?? 0);
+        if (dur <= 0) continue;
+        final mid = DateTime.fromMillisecondsSinceEpoch(sAt + dur ~/ 2);
+        final h = mid.hour;
+        final cat = _classifyAppCategory(appId, desktopMap);
+        final acc = catMap.putIfAbsent(cat, () => _CatAccum(cat));
+        if (h >= 6 && h < 12) {
+          morningMs += dur;
+          acc.morningMs += dur;
+        } else if (h >= 12 && h < 18) {
+          afternoonMs += dur;
+          acc.afternoonMs += dur;
+        } else if (h >= 18 && h < 23) {
+          eveningMs += dur;
+          acc.eveningMs += dur;
+        } else {
+          nightMs += dur;
+          acc.nightMs += dur;
+        }
+      }
+    }
+
+    final appRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            "SELECT app, COALESCE(MAX(NULLIF(app_name, '')), app) AS app_name, SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END) AS t FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ? GROUP BY app ORDER BY t DESC;",
+            [effectiveEnd, start, effectiveEnd],
+          );
+
+    for (final row in appRows) {
+      final appId = (row['app'] as String?) ?? '';
+      final appName = (row['app_name'] as String?) ?? appId;
+      final t = (row['t'] as int?) ?? 0;
+      if (t <= 0) continue;
+      final cat = _classifyAppCategory(appId, desktopMap);
+
+      if (apps.length < 20) {
+        apps.add({
+          'app': appId,
+          'app_name': appName,
+          't': t,
+          'category': cat,
+        });
+      }
+
+      final acc = catMap.putIfAbsent(cat, () => _CatAccum(cat));
+      acc.totalMs += t;
+      acc.appCount++;
+      if (acc.topApps.length < 3) {
+        acc.topApps.add({'app': appId, 'app_name': appName, 't': t});
+      }
+    }
+
+    final categories = catMap.values.toList()
+      ..sort((a, b) => b.totalMs.compareTo(a.totalMs));
+
+    return {
+      'totalMs': totalMs,
+      'previousTotalMs': previousTotalMs,
+      'idleMs': idleMs,
+      'focusSessions': focusSessions,
+      'focusMinutes': focusMinutes,
+      'appSwitches': appSwitches,
+      'unlockCount': unlockCount,
+      'timeOfDay': {
+        'morningMs': morningMs,
+        'afternoonMs': afternoonMs,
+        'eveningMs': eveningMs,
+        'nightMs': nightMs,
+      },
+      'apps': apps,
+      'categories': categories
+          .map((c) => {
+                'category': c.category,
+                't': c.totalMs,
+                'appCount': c.appCount,
+                'timeOfDay': {
+                  'morningMs': c.morningMs,
+                  'afternoonMs': c.afternoonMs,
+                  'eveningMs': c.eveningMs,
+                  'nightMs': c.nightMs,
+                },
+                'topApps': c.topApps,
+              })
+          .toList(),
+    };
+  }
+
+  static Map<String, String>? _desktopCatCache;
+  static DateTime? _desktopCatLoadedAt;
+
+  static Map<String, String> _loadDesktopCategoryMap() {
+    final now = DateTime.now();
+    if (_desktopCatCache != null &&
+        _desktopCatLoadedAt != null &&
+        now.difference(_desktopCatLoadedAt!).inMinutes < 5) {
+      return _desktopCatCache!;
+    }
+    final map = <String, String>{};
+    final home = Platform.environment['HOME'];
+    final dirs = <String>[
+      if (home != null && home.isNotEmpty) '$home/.local/share/applications',
+      if (home != null && home.isNotEmpty)
+        '$home/.local/share/flatpak/exports/share/applications',
+      '/usr/share/applications',
+      '/var/lib/flatpak/exports/share/applications',
+    ];
+    for (final dirPath in dirs) {
+      final dir = Directory(dirPath);
+      if (!dir.existsSync()) continue;
+      List<FileSystemEntity> entries;
+      try {
+        entries = dir.listSync(followLinks: true);
+      } catch (_) {
+        continue;
+      }
+      for (final ent in entries) {
+        if (!ent.path.endsWith('.desktop')) continue;
+        try {
+          final lines = File(ent.path).readAsLinesSync();
+          var inMain = false;
+          var cats = '';
+          var wmClass = '';
+          var skip = false;
+          for (final raw in lines) {
+            final s = raw.trim();
+            if (s.isEmpty || s.startsWith('#')) continue;
+            if (s.startsWith('[')) {
+              inMain = s == '[Desktop Entry]';
+              continue;
+            }
+            if (!inMain) continue;
+            if (s.startsWith('Categories=')) {
+              cats = s.substring(11);
+            } else if (s.startsWith('StartupWMClass=')) {
+              wmClass = s.substring(15).toLowerCase();
+            } else if (s == 'NoDisplay=true' || s == 'Hidden=true') {
+              skip = true;
+            }
+          }
+          if (skip || cats.isEmpty) continue;
+          final resolved = _categoryFromXdg(cats);
+          if (resolved == null) continue;
+          final fileName = ent.uri.pathSegments.last.toLowerCase();
+          final base = fileName.endsWith('.desktop')
+              ? fileName.substring(0, fileName.length - 8)
+              : fileName;
+          map.putIfAbsent(base, () => resolved);
+          if (wmClass.isNotEmpty) {
+            map.putIfAbsent(wmClass, () => resolved);
+          }
+        } catch (_) {}
+      }
+    }
+    _desktopCatCache = map;
+    _desktopCatLoadedAt = now;
+    return map;
+  }
+
+  static String? _categoryFromXdg(String raw) {
+    final tokens = raw.toLowerCase().split(';').map((t) => t.trim());
+    var hasGame = false,
+        hasBrowser = false,
+        hasComm = false,
+        hasMedia = false,
+        hasReading = false,
+        hasProd = false,
+        hasUtil = false;
+    for (final t in tokens) {
+      if (t.isEmpty) continue;
+      if (const {
+        'game',
+        'arcade',
+        'strategygame',
+        'roleplaying',
+        'shooter',
+        'sportsgame',
+        'simulation',
+        'adventuregame',
+      }.contains(t)) {
+        hasGame = true;
+      } else if (t == 'webbrowser') {
+        hasBrowser = true;
+      } else if (const {
+        'instantmessaging',
+        'chat',
+        'email',
+        'telephony',
+        'videoconference',
+        'ircclient',
+      }.contains(t)) {
+        hasComm = true;
+      } else if (const {
+        'audiovideo',
+        'audio',
+        'video',
+        'music',
+        'player',
+        'tv',
+        'recorder',
+      }.contains(t)) {
+        hasMedia = true;
+      } else if (const {
+        'viewer',
+        'book',
+        'news',
+        'dictionary',
+        'literature',
+        'feed',
+      }.contains(t)) {
+        hasReading = true;
+      } else if (const {
+        'development',
+        'ide',
+        'office',
+        'terminalemulator',
+        'projectmanagement',
+        'calendar',
+        'education',
+        'science',
+        'publishing',
+        'spreadsheet',
+        'wordprocessor',
+        'presentation',
+        'texteditor',
+        'graphics',
+        '2dgraphics',
+        '3dgraphics',
+        'vectorgraphics',
+        'rastergraphics',
+        'photography',
+        'engineering',
+      }.contains(t)) {
+        hasProd = true;
+      } else if (const {
+        'system',
+        'utility',
+        'settings',
+        'filemanager',
+        'monitor',
+        'packagemanager',
+        'emulator',
+        'security',
+        'accessibility',
+        'network',
+      }.contains(t)) {
+        hasUtil = true;
+      }
+    }
+    if (hasGame) return 'Games';
+    if (hasBrowser) return 'Browsers & Web';
+    if (hasComm) return 'Communication & Social';
+    if (hasMedia) return 'Media & Entertainment';
+    if (hasReading) return 'Reading & Reference';
+    if (hasProd) return 'Productivity & Work';
+    if (hasUtil) return 'Utilities & System';
+    return null;
+  }
+
+  static String _classifyAppCategory(
+    String rawApp,
+    Map<String, String> desktopMap,
+  ) {
+    final key = rawApp.trim().toLowerCase();
+    if (key.isEmpty) return 'Other';
+    if (key.startsWith('steam_app_')) return 'Games';
+    if (key.startsWith('chrome-')) return 'Browsers & Web';
+    final fromDesktop = desktopMap[key];
+    if (fromDesktop != null) return fromDesktop;
+
+    if (key == 'steam' ||
+        key == 'com.valvesoftware.steam' ||
+        key == 'lutris' ||
+        key == 'heroic' ||
+        key == 'retroarch' ||
+        key.contains('minecraft')) {
+      return 'Games';
+    }
+    if (key == 'librewolf' ||
+        key == 'firefox' ||
+        key == 'org.mozilla.firefox' ||
+        key.contains('chromium') ||
+        key.contains('google-chrome') ||
+        key.contains('brave') ||
+        key.contains('vivaldi') ||
+        key == 'zen' ||
+        key == 'epiphany') {
+      return 'Browsers & Web';
+    }
+    if (key.contains('discord') ||
+        key.contains('slack') ||
+        key.contains('telegram') ||
+        key.contains('signal') ||
+        key.contains('delta') ||
+        key == 'pidgin' ||
+        key == 'thunderbird' ||
+        key.contains('zoom') ||
+        key.contains('teams')) {
+      return 'Communication & Social';
+    }
+    if (key.contains('spotify') ||
+        key == 'vlc' ||
+        key == 'mpv' ||
+        key == 'obs' ||
+        key == 'kodi' ||
+        key == 'rhythmbox' ||
+        key.contains('youtube')) {
+      return 'Media & Entertainment';
+    }
+    if (key.contains('okular') ||
+        key == 'evince' ||
+        key == 'calibre' ||
+        key == 'foliate' ||
+        key == 'zotero') {
+      return 'Reading & Reference';
+    }
+    if (key == 'code' ||
+        key.startsWith('code-') ||
+        key.contains('visualstudio') ||
+        key == 'cursor' ||
+        key == 'zed' ||
+        key.contains('opencode') ||
+        key == 'chatgpt' ||
+        key == 'claude' ||
+        key.contains('ptyxis') ||
+        key == 'kitty' ||
+        key == 'alacritty' ||
+        key == 'wezterm' ||
+        key == 'konsole' ||
+        key == 'gnome-terminal' ||
+        key.contains('jetbrains') ||
+        key.contains('libreoffice') ||
+        key == 'obsidian' ||
+        key == 'notion') {
+      return 'Productivity & Work';
+    }
+    if (key.contains('nautilus') ||
+        key == 'dolphin' ||
+        key == 'thunar' ||
+        key == 'virt-manager' ||
+        key.contains('calculator') ||
+        key == 'org.gnome.software' ||
+        key == 'org.gnome.extensions' ||
+        key.startsWith('xdg-desktop-portal') ||
+        key.contains('gnome-control-center')) {
+      return 'Utilities & System';
+    }
+    return 'Other';
   }
 
   int getDailyGoalMs() {
@@ -1375,4 +1855,16 @@ class DatabaseService {
       return 0;
     }
   }
+}
+
+class _CatAccum {
+  _CatAccum(this.category);
+  final String category;
+  int totalMs = 0;
+  int appCount = 0;
+  int morningMs = 0;
+  int afternoonMs = 0;
+  int eveningMs = 0;
+  int nightMs = 0;
+  final List<Map<String, dynamic>> topApps = [];
 }

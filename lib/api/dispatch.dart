@@ -1,3 +1,5 @@
+import 'package:screenguard/services/app_version.dart';
+import 'package:screenguard/services/d_version.dart';
 import 'package:screenguard/services/db.dart';
 import 'package:screenguard/services/tracker.dart';
 
@@ -102,6 +104,11 @@ class ScreenGuardDispatch {
     switch (method) {
       case 'ping':
         return 'pong';
+      case 'compat':
+        return <String, Object?>{
+          'd_version': DVersion.current,
+          'version': AppVersion.current,
+        };
       case 'version':
         return const String.fromEnvironment('SCREENGUARD_VERSION',
             defaultValue: 'dev');
@@ -158,13 +165,23 @@ class ScreenGuardDispatch {
       case 'totalForRange':
         return db.totalForRange(_rdt(args, 'from'), _rdt(args, 'to'));
       case 'dailyTotals':
+        if (args.containsKey('from') && args.containsKey('to')) {
+          return db.dailyTotals(
+            from: _rdt(args, 'from'),
+            to: _rdt(args, 'to'),
+          );
+        }
         return db.dailyTotals(days: _i(args['days'], 7));
+      case 'getInstallMs':
+        return db.getInstallMs();
       case 'perAppForRange':
         return db.perAppForRange(_rdt(args, 'from'), _rdt(args, 'to'),
             limit: _i(args['limit'], 10));
       case 'completedFocusSessionsInRange':
         return db.completedFocusSessionsInRange(
             _rdt(args, 'from'), _rdt(args, 'to'));
+      case 'detailedReport':
+        return db.detailedReport(_rdt(args, 'from'), _rdt(args, 'to'));
     }
     throw const DispatchException('unknown-method');
   }

@@ -3,17 +3,27 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/utils/format.dart';
 
-class DayChart extends StatelessWidget {
+class DayChart extends StatefulWidget {
   final List<Map<String, dynamic>> data;
   final DateTime? selectedDate;
   final ValueChanged<DateTime>? onDaySelected;
+  final ValueChanged<DateTime>? onDayDoubleTapped;
 
   const DayChart({
     super.key,
     required this.data,
     this.selectedDate,
     this.onDaySelected,
+    this.onDayDoubleTapped,
   });
+
+  @override
+  State<DayChart> createState() => _DayChartState();
+}
+
+class _DayChartState extends State<DayChart> {
+  int? _lastTapIndex;
+  DateTime? _lastTapAt;
 
   bool _isSameDay(DateTime? a, DateTime? b) {
     if (a == null || b == null) return false;
@@ -22,6 +32,8 @@ class DayChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final data = widget.data;
+    final selectedDate = widget.selectedDate;
     if (data.isEmpty) {
       return Center(
         child: Text(
@@ -76,6 +88,8 @@ class DayChart extends StatelessWidget {
         barGroups: groups,
         maxY: maxY,
         barTouchData: BarTouchData(
+          touchExtraThreshold:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           touchTooltipData: BarTouchTooltipData(
             getTooltipItem: (group, groupIndex, rod, rodIndex) {
               final item = data[groupIndex];
@@ -97,10 +111,21 @@ class DayChart extends StatelessWidget {
           touchCallback: (FlTouchEvent event, barTouchResponse) {
             if (event is FlTapUpEvent && barTouchResponse != null && barTouchResponse.spot != null) {
               final idx = barTouchResponse.spot!.touchedBarGroupIndex;
-              if (idx >= 0 && idx < data.length && onDaySelected != null) {
+              if (idx >= 0 && idx < data.length) {
                 final dt = data[idx]['date'] as DateTime? ?? DateTime.tryParse(data[idx]['d'] as String? ?? '');
                 if (dt != null) {
-                  onDaySelected!(dt);
+                  widget.onDaySelected?.call(dt);
+                  final now = DateTime.now();
+                  if (_lastTapIndex == idx &&
+                      _lastTapAt != null &&
+                      now.difference(_lastTapAt!).inMilliseconds <= 450) {
+                    _lastTapIndex = null;
+                    _lastTapAt = null;
+                    widget.onDayDoubleTapped?.call(dt);
+                  } else {
+                    _lastTapIndex = idx;
+                    _lastTapAt = now;
+                  }
                 }
               }
             }

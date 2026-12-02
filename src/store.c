@@ -70,6 +70,8 @@
 #include <unistd.h>
 #include <sqlite3.h>
 
+#include "d_version.h"
+
 #define MAX_REQUEST      65536
 #define MAX_RESPONSE     65536
 #define MAX_JSON_PAIRS   32
@@ -917,6 +919,30 @@ static int ensure_schema(void) {
         (void)sqlite3_step(st);
         sqlite3_finalize(st);
     }
+
+    /* Persist install anchor once (backfilling from earliest session if any). */
+    {
+        long long anchor = wall_ms();
+        sqlite3_stmt *min_st = NULL;
+        if (db_prepare("SELECT MIN(started_at) FROM sessions WHERE started_at > 0;",
+                       &min_st) == 0) {
+            if (sqlite3_step(min_st) == SQLITE_ROW &&
+                sqlite3_column_type(min_st, 0) != SQLITE_NULL) {
+                long long earliest = sqlite3_column_int64(min_st, 0);
+                if (earliest > 0 && earliest < anchor) anchor = earliest;
+            }
+            sqlite3_finalize(min_st);
+        }
+        char buf[32];
+        snprintf(buf, sizeof buf, "%lld", anchor);
+        sqlite3_stmt *ins = NULL;
+        if (db_prepare("INSERT OR IGNORE INTO settings (key, value) VALUES "
+                       "('installed_at_ms', ?);", &ins) == 0) {
+            sqlite3_bind_text(ins, 1, buf, -1, SQLITE_TRANSIENT);
+            (void)sqlite3_step(ins);
+            sqlite3_finalize(ins);
+        }
+    }
     return 0;
 }
 
@@ -1411,6 +1437,8 @@ static void serve_storage(int fd, const char *method, const char *payload) {
 static void serve_system(int fd, const char *method) {
     if (!strcmp(method, "ping")) {
         reply(fd, "ok pong");
+    } else if (!strcmp(method, "compat")) {
+        reply(fd, "ok {\"d_version\":%d}", SCREENGUARD_D_VERSION);
     } else if (!strcmp(method, "status")) {
         int ready = db_ready();
         long long sessions = 0, events = 0;
@@ -1548,6 +1576,9 @@ int main(int argc, char **argv) {
             check_only = 1;
         } else if (!strcmp(argv[i], "--verbose")) {
             g_verbose = 1;
+        } else if (!strcmp(argv[i], "--d-version")) {
+            printf("%d\n", SCREENGUARD_D_VERSION);
+            return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(argv[0]);
             return 0;

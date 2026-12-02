@@ -297,6 +297,27 @@ for f in screenguard screenguard-daemon; do
   [ -x "$SRC_DIR/$f" ] || die "'$f' not found next to $0 — run this script from the extracted tarball directory."
 done
 
+# --- 1.1. Enforce matching D-version across daemon, supervisor, and workers ---
+EXPECTED_D_VER="$("$SRC_DIR/screenguard-daemon" --d-version 2>/dev/null | tr -d '[:space:]' || true)"
+case "$EXPECTED_D_VER" in
+  ''|*[!0-9]*)
+    die "refusing to install old or incompatible screenguard-daemon (missing --d-version)."
+    ;;
+esac
+if [ -f "$SRC_DIR/d_version" ]; then
+  MANIFEST_D_VER="$(tr -d '[:space:]' < "$SRC_DIR/d_version")"
+  [ "$EXPECTED_D_VER" = "$MANIFEST_D_VER" ] || \
+    die "screenguard-daemon D-version ($EXPECTED_D_VER) does not match bundle D-version ($MANIFEST_D_VER)."
+fi
+for bin_name in digiwelld digiwelld-session digiwelld-usage digiwelld-policy digiwelld-store; do
+  if [ -x "$SRC_DIR/$bin_name" ]; then
+    BIN_D_VER="$("$SRC_DIR/$bin_name" --d-version 2>/dev/null | tr -d '[:space:]' || true)"
+    [ "$BIN_D_VER" = "$EXPECTED_D_VER" ] || \
+      die "refusing to install: $bin_name D-version ('$BIN_D_VER') does not match screenguard-daemon D-version ('$EXPECTED_D_VER')."
+  fi
+done
+log "verified bundle D-version: D$EXPECTED_D_VER"
+
 # --- 1a. Choose the unit that owns the daemon. digiwelld is the front door:
 # it owns the socket, the uid check, the routing table, the storage lock, the
 # crash budget and the daemon supervision. So when a digiwelld binary is

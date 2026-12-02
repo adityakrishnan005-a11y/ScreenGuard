@@ -71,6 +71,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "d_version.h"
+
 #define MAX_REQUEST          65536
 #define MAX_RESPONSE         65536
 #define MAX_STATE_JSON       16384
@@ -1167,6 +1169,10 @@ static void handle_system(int fd, const char *method) {
         reply(fd, "ok pong");
         return;
     }
+    if (!strcmp(method, "compat")) {
+        reply(fd, "ok {\"d_version\":%d}", SCREENGUARD_D_VERSION);
+        return;
+    }
     if (!strcmp(method, "status")) {
         char *buf = malloc(MAX_RESPONSE);
         if (!buf) {
@@ -1482,6 +1488,9 @@ int main(int argc, char **argv) {
             /* handled after path resolution */
         } else if (!strcmp(argv[i], "--verbose")) {
             g_verbose = 1;
+        } else if (!strcmp(argv[i], "--d-version")) {
+            printf("%d\n", SCREENGUARD_D_VERSION);
+            return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(argv[0]);
             return 0;

@@ -57,6 +57,9 @@
 #include <unistd.h>
 #include <sqlite3.h>
 
+#include "app_categories.h"
+#include "d_version.h"
+
 #define MAX_REQUEST      65536
 #define MAX_RESPONSE     65536
 #define MAX_JSON_PAIRS   32
@@ -1544,13 +1547,27 @@ static int usage_total_for_range(int fd, const jobject *args) {
 }
 
 static int usage_daily_totals(int fd, const jobject *args) {
-    long long days = json_ll_or(args, "days", 7);
-    if (days < 1) days = 1;
-    if (days > 366) days = 366;
-
     long long now = wall_ms();
     long long today = local_midnight_ms(now);
-    long long start_window = add_days_ms(today, -(int)(days - 1));
+    long long start_window;
+    long long days;
+
+    long long arg_from = 0, arg_to = 0;
+    if (json_get_ll(args, "from", &arg_from) == 0 &&
+        json_get_ll(args, "to", &arg_to) == 0) {
+        long long from_day = local_midnight_ms(arg_from);
+        long long to_day = local_midnight_ms(arg_to);
+        if (to_day < from_day) to_day = from_day;
+        days = ((to_day - from_day) / 86400000LL) + 1;
+        if (days < 1) days = 1;
+        if (days > 366) days = 366;
+        start_window = from_day;
+    } else {
+        days = json_ll_or(args, "days", 7);
+        if (days < 1) days = 1;
+        if (days > 366) days = 366;
+        start_window = add_days_ms(today, -(int)(days - 1));
+    }
 
     char buf[MAX_RESPONSE];
     sbuf b;
@@ -1680,6 +1697,314 @@ static int usage_completed_focus_range(int fd, const jobject *args) {
     return 0;
 }
 
+typedef struct {
+    char      app[160];
+    char      app_name[160];
+    long long t;
+} cat_top_app;
+
+typedef struct {
+    int         cat_idx;
+    long long   total_ms;
+    int         app_count;
+    long long   tod[4]; /* 0:morning 1:afternoon 2:evening 3:night */
+    cat_top_app top[3];
+    int         top_count;
+} cat_bucket;
+
+static int usage_get_install_ms(int fd) {
+    long long anchor = wall_ms();
+    sqlite3_stmt *st = NULL;
+    if (db_prepare("SELECT value FROM settings WHERE key = 'installed_at_ms';",
+                   &st) == 0) {
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const unsigned char *txt = sqlite3_column_text(st, 0);
+            if (txt && *txt) {
+                long long parsed = strtoll((const char *)txt, NULL, 10);
+                if (parsed > 0) {
+                    sqlite3_finalize(st);
+                    reply(fd, "ok %lld", parsed);
+                    return 0;
+                }
+            }
+        }
+        sqlite3_finalize(st);
+    }
+    if (db_prepare("SELECT MIN(started_at) FROM sessions WHERE started_at > 0;",
+                   &st) == 0) {
+        if (sqlite3_step(st) == SQLITE_ROW &&
+            sqlite3_column_type(st, 0) != SQLITE_NULL) {
+            long long earliest = sqlite3_column_int64(st, 0);
+            if (earliest > 0 && earliest < anchor) anchor = earliest;
+        }
+        sqlite3_finalize(st);
+    }
+    reply(fd, "ok %lld", anchor);
+    return 0;
+}
+
+static int usage_detailed_report(int fd, const jobject *args) {
+    long long from, to;
+    if (json_get_ll(args, "from", &from) != 0) {
+        reply(fd, "err missing-argument:from");
+        return -1;
+    }
+    if (json_get_ll(args, "to", &to) != 0) {
+        reply(fd, "err missing-argument:to");
+        return -1;
+    }
+
+    long long start = local_midnight_ms(from);
+    long long end_day = local_midnight_ms(to);
+    if (start < 0 || end_day < 0) return reply_db_error(fd);
+    if (end_day < start) end_day = start;
+
+    int period_days = 1;
+    for (long long cur = start; cur < end_day && period_days < 366;
+         period_days++) {
+        long long next = add_days_ms(cur, 1);
+        if (next <= cur) break;
+        cur = next;
+    }
+
+    long long end = add_days_ms(end_day, 1) - 1;
+    long long now = wall_ms();
+    long long effective_end = end < now ? end : now;
+    if (effective_end < start) effective_end = start;
+
+    long long prev_start = add_days_ms(start, -period_days);
+    long long prev_end = start - 1;
+
+    char where_active[512];
+    snprintf(where_active, sizeof where_active,
+             "idle=0 AND " EXCLUDED_APPS
+             " AND started_at >= ? AND started_at <= ?");
+
+    long long total_ms = 0;
+    long long prefix[1] = { effective_end };
+    long long suffix[2] = { start, effective_end };
+    if (sum_ms(where_active, prefix, 1, suffix, 2, &total_ms) != 0)
+        return reply_db_error(fd);
+
+    long long prev_total_ms = 0;
+    if (prev_start >= 0 && prev_end >= prev_start) {
+        long long p_prefix[1] = { prev_end };
+        long long p_suffix[2] = { prev_start, prev_end };
+        if (sum_ms(where_active, p_prefix, 1, p_suffix, 2, &prev_total_ms) != 0)
+            return reply_db_error(fd);
+    }
+
+    long long idle_ms = 0;
+    long long i_prefix[1] = { effective_end };
+    long long i_suffix[2] = { start, effective_end };
+    if (sum_ms("idle=1 AND started_at >= ? AND started_at <= ?",
+               i_prefix, 1, i_suffix, 2, &idle_ms) != 0)
+        return reply_db_error(fd);
+
+    long long focus_sessions = 0, focus_minutes = 0;
+    {
+        sqlite3_stmt *st = NULL;
+        if (db_prepare("SELECT COUNT(*), COALESCE(SUM(duration_minutes), 0) "
+                       "FROM focus_sessions WHERE completed = 1 "
+                       "AND started_at >= ? AND started_at <= ?;", &st) != 0)
+            return reply_db_error(fd);
+        sqlite3_bind_int64(st, 1, start);
+        sqlite3_bind_int64(st, 2, end);
+        int rc = sqlite3_step(st);
+        if (rc == SQLITE_ROW) {
+            focus_sessions = sqlite3_column_int64(st, 0);
+            focus_minutes = sqlite3_column_int64(st, 1);
+        }
+        sqlite3_finalize(st);
+        if (rc != SQLITE_ROW) return reply_db_error(fd);
+    }
+
+    long long app_switches = 0, unlock_count = 0;
+    {
+        long long p[2] = { start, effective_end };
+        if (scalar_ll("SELECT COUNT(*) FROM events "
+                      "WHERE kind = 'session.open' AND at >= ? AND at <= ?;",
+                      p, 2, &app_switches) != 0)
+            return reply_db_error(fd);
+        if (scalar_ll("SELECT COUNT(*) FROM events "
+                      "WHERE kind IN ('unlock','resume') AND at >= ? AND at <= ?;",
+                      p, 2, &unlock_count) != 0)
+            return reply_db_error(fd);
+    }
+
+    /* Aggregate category buckets early so timeOfDay accumulates per category too. */
+    cat_bucket buckets[APP_CAT_COUNT];
+    for (int i = 0; i < APP_CAT_COUNT; i++) {
+        memset(&buckets[i], 0, sizeof buckets[i]);
+        buckets[i].cat_idx = i;
+    }
+
+    /* Time-of-day rhythm across local morning/afternoon/evening/night blocks. */
+    long long morning_ms = 0, afternoon_ms = 0, evening_ms = 0, night_ms = 0;
+    {
+        char sql[1024];
+        snprintf(sql, sizeof sql,
+                 "SELECT app, started_at, CASE WHEN ended_at IS NULL "
+                 "THEN MAX(0, ? - started_at) ELSE duration_ms END AS t "
+                 "FROM sessions WHERE idle=0 AND " EXCLUDED_APPS
+                 " AND started_at >= ? AND started_at <= ?;");
+        sqlite3_stmt *st = NULL;
+        if (db_prepare(sql, &st) != 0) return reply_db_error(fd);
+        sqlite3_bind_int64(st, 1, effective_end);
+        sqlite3_bind_int64(st, 2, start);
+        sqlite3_bind_int64(st, 3, effective_end);
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            const unsigned char *raw_app = sqlite3_column_text(st, 0);
+            long long s_at = sqlite3_column_int64(st, 1);
+            long long dur = sqlite3_column_int64(st, 2);
+            if (dur <= 0) continue;
+            time_t sec = (time_t)((s_at + dur / 2) / 1000LL);
+            struct tm tm;
+            if (!localtime_r(&sec, &tm)) continue;
+            int h = tm.tm_hour;
+            int slot = (h >= 6 && h < 12) ? 0
+                     : (h >= 12 && h < 18) ? 1
+                     : (h >= 18 && h < 23) ? 2 : 3;
+            if (slot == 0) morning_ms += dur;
+            else if (slot == 1) afternoon_ms += dur;
+            else if (slot == 2) evening_ms += dur;
+            else night_ms += dur;
+
+            int cat = app_category_index(raw_app ? (const char *)raw_app : "");
+            buckets[cat].tod[slot] += dur;
+        }
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) return reply_db_error(fd);
+    }
+
+    char *buf = malloc(MAX_RESPONSE);
+    if (!buf) {
+        reply(fd, "err out-of-memory");
+        return -1;
+    }
+    sbuf b;
+    sb_init(&b, buf, MAX_RESPONSE);
+
+    sb_printf(&b,
+              "{\"totalMs\":%lld,\"previousTotalMs\":%lld,"
+              "\"idleMs\":%lld,\"focusSessions\":%lld,\"focusMinutes\":%lld,"
+              "\"appSwitches\":%lld,\"unlockCount\":%lld,"
+              "\"timeOfDay\":{\"morningMs\":%lld,\"afternoonMs\":%lld,"
+              "\"eveningMs\":%lld,\"nightMs\":%lld},\"apps\":[",
+              total_ms, prev_total_ms, idle_ms, focus_sessions, focus_minutes,
+              app_switches, unlock_count,
+              morning_ms, afternoon_ms, evening_ms, night_ms);
+
+    {
+        char sql[1024];
+        snprintf(sql, sizeof sql,
+                 "SELECT app, app_name, SUM(CASE WHEN ended_at IS NULL "
+                 "THEN MAX(0, ? - started_at) ELSE duration_ms END) AS t "
+                 "FROM sessions WHERE idle=0 AND " EXCLUDED_APPS
+                 " AND started_at >= ? AND started_at <= ? "
+                 "GROUP BY app ORDER BY t DESC LIMIT 200;");
+        sqlite3_stmt *st = NULL;
+        if (db_prepare(sql, &st) != 0) {
+            free(buf);
+            return reply_db_error(fd);
+        }
+        sqlite3_bind_int64(st, 1, effective_end);
+        sqlite3_bind_int64(st, 2, start);
+        sqlite3_bind_int64(st, 3, effective_end);
+
+        int emitted_apps = 0;
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            const unsigned char *raw_app = sqlite3_column_text(st, 0);
+            const unsigned char *raw_name = sqlite3_column_text(st, 1);
+            long long t_ms = sqlite3_column_int64(st, 2);
+            const char *app = raw_app ? (const char *)raw_app : "";
+            const char *app_name =
+                (raw_name && *raw_name) ? (const char *)raw_name : app;
+            int cat = app_category_index(app);
+
+            cat_bucket *cb = &buckets[cat];
+            cb->total_ms += t_ms;
+            cb->app_count++;
+            if (cb->top_count < 3) {
+                cat_top_app *ta = &cb->top[cb->top_count++];
+                snprintf(ta->app, sizeof ta->app, "%s", app);
+                snprintf(ta->app_name, sizeof ta->app_name, "%s", app_name);
+                ta->t = t_ms;
+            }
+
+            if (emitted_apps < 20) {
+                if (emitted_apps > 0) sb_puts(&b, ",");
+                sb_puts(&b, "{\"app\":");
+                sb_json_str(&b, app);
+                sb_puts(&b, ",\"app_name\":");
+                if (sqlite3_column_type(st, 1) == SQLITE_NULL) {
+                    sb_puts(&b, "null");
+                } else {
+                    sb_json_str(&b, app_name);
+                }
+                sb_printf(&b, ",\"t\":%lld,\"category\":", t_ms);
+                sb_json_str(&b, APP_CAT_NAMES[cat]);
+                sb_putc(&b, '}');
+                emitted_apps++;
+            }
+        }
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) {
+            free(buf);
+            return reply_db_error(fd);
+        }
+    }
+
+    /* Sort category buckets descending by total_ms. */
+    for (int i = 0; i < APP_CAT_COUNT - 1; i++) {
+        for (int j = i + 1; j < APP_CAT_COUNT; j++) {
+            if (buckets[j].total_ms > buckets[i].total_ms) {
+                cat_bucket tmp = buckets[i];
+                buckets[i] = buckets[j];
+                buckets[j] = tmp;
+            }
+        }
+    }
+
+    sb_puts(&b, "],\"categories\":[");
+    int first_cat = 1;
+    for (int i = 0; i < APP_CAT_COUNT; i++) {
+        const cat_bucket *cb = &buckets[i];
+        if (cb->total_ms <= 0 && cb->app_count <= 0) continue;
+        if (!first_cat) sb_puts(&b, ",");
+        first_cat = 0;
+        sb_puts(&b, "{\"category\":");
+        sb_json_str(&b, APP_CAT_NAMES[cb->cat_idx]);
+        sb_printf(&b,
+                  ",\"t\":%lld,\"appCount\":%d,"
+                  "\"timeOfDay\":{\"morningMs\":%lld,\"afternoonMs\":%lld,"
+                  "\"eveningMs\":%lld,\"nightMs\":%lld},\"topApps\":[",
+                  cb->total_ms, cb->app_count,
+                  cb->tod[0], cb->tod[1], cb->tod[2], cb->tod[3]);
+        for (int k = 0; k < cb->top_count; k++) {
+            if (k > 0) sb_puts(&b, ",");
+            sb_puts(&b, "{\"app\":");
+            sb_json_str(&b, cb->top[k].app);
+            sb_puts(&b, ",\"app_name\":");
+            sb_json_str(&b, cb->top[k].app_name);
+            sb_printf(&b, ",\"t\":%lld}", cb->top[k].t);
+        }
+        sb_puts(&b, "]}");
+    }
+    sb_puts(&b, "]}");
+
+    if (b.overflow) {
+        free(buf);
+        reply(fd, "err response-too-large");
+        return -1;
+    }
+    reply(fd, "ok %s", b.buf);
+    free(buf);
+    return 0;
+}
+
 static void serve_usage(int fd, const char *method, const char *payload) {
     jobject args;
     if (!*payload) payload = "{}";
@@ -1748,6 +2073,10 @@ static void serve_usage(int fd, const char *method, const char *payload) {
         usage_per_app_for_range(fd, &args);
     } else if (!strcmp(method, "completedFocusSessionsInRange")) {
         usage_completed_focus_range(fd, &args);
+    } else if (!strcmp(method, "detailedReport")) {
+        usage_detailed_report(fd, &args);
+    } else if (!strcmp(method, "getInstallMs")) {
+        usage_get_install_ms(fd);
     } else {
         matched = 0;
     }
@@ -1757,6 +2086,8 @@ static void serve_usage(int fd, const char *method, const char *payload) {
 static void serve_system(int fd, const char *method) {
     if (!strcmp(method, "ping")) {
         reply(fd, "ok pong");
+    } else if (!strcmp(method, "compat")) {
+        reply(fd, "ok {\"d_version\":%d}", SCREENGUARD_D_VERSION);
     } else if (!strcmp(method, "status")) {
         int ready = db_ready();
         reply(fd,
@@ -1882,6 +2213,9 @@ int main(int argc, char **argv) {
             check_only = 1;
         } else if (!strcmp(argv[i], "--verbose")) {
             g_verbose = 1;
+        } else if (!strcmp(argv[i], "--d-version")) {
+            printf("%d\n", SCREENGUARD_D_VERSION);
+            return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(argv[0]);
             return 0;

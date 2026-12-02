@@ -62,6 +62,8 @@
 #include <unistd.h>
 #include <sqlite3.h>
 
+#include "d_version.h"
+
 #define MAX_REQUEST      65536
 #define MAX_RESPONSE     65536
 #define MAX_JSON_PAIRS   32
@@ -334,7 +336,8 @@ typedef struct {
     int         boolean;
     long long   num;
     char        str[MAX_STRING];
-    const char *raw;      /* JV_OBJ / JV_ARR: points into the request */
+    int         truncated; /* JV_STR exceeded MAX_STRING; decode from raw */
+    const char *raw;       /* JV_STR / JV_OBJ / JV_ARR: points into request */
     size_t      raw_len;
 } jvalue;
 
@@ -353,7 +356,7 @@ typedef struct {
     const char *end;
 } jparser;
 
-static int jp_string(jparser *jp, char *out, size_t cap);
+static int jp_string(jparser *jp, char *out, size_t cap, int *truncated);
 
 static int jp_hexval(int c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -362,7 +365,8 @@ static int jp_hexval(int c) {
     return -1;
 }
 
-static int jp_utf8_put(char *out, size_t cap, size_t *len, unsigned cp) {
+static int jp_utf8_put(char *out, size_t cap, size_t *len, unsigned cp,
+                       int *truncated) {
     unsigned char bytes[4];
     size_t n;
     if (cp <= 0x7F) {
@@ -386,7 +390,13 @@ static int jp_utf8_put(char *out, size_t cap, size_t *len, unsigned cp) {
     } else {
         return -1;
     }
-    if (*len + n >= cap) return -1;
+    if (!out || cap == 0 || *len + n >= cap) {
+        if (truncated) {
+            *truncated = 1;
+            return 0;
+        }
+        return -1;
+    }
     memcpy(out + *len, bytes, n);
     *len += n;
     return 0;
@@ -413,14 +423,15 @@ static int jp_hex4(jparser *jp, unsigned *out) {
     return 0;
 }
 
-static int jp_string(jparser *jp, char *out, size_t cap) {
+static int jp_string(jparser *jp, char *out, size_t cap, int *truncated) {
+    if (truncated) *truncated = 0;
     if (jp->p >= jp->end || *jp->p != '"') return -1;
     jp->p++;
     size_t len = 0;
     while (jp->p < jp->end) {
         unsigned char c = (unsigned char)*jp->p++;
         if (c == '"') {
-            out[len] = '\0';
+            if (out && cap > 0) out[len] = '\0';
             return 0;
         }
         if (c == '\\') {
@@ -454,7 +465,7 @@ static int jp_string(jparser *jp, char *out, size_t cap) {
                     }
                 }
                 if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;
-                if (jp_utf8_put(out, cap, &len, cp) != 0) return -1;
+                if (jp_utf8_put(out, cap, &len, cp, truncated) != 0) return -1;
                 continue;
             }
             default:
@@ -463,7 +474,13 @@ static int jp_string(jparser *jp, char *out, size_t cap) {
         } else if (c < 0x20) {
             return -1;
         }
-        if (len + 1 >= cap) return -1;
+        if (!out || cap == 0 || len + 1 >= cap) {
+            if (truncated) {
+                *truncated = 1;
+                continue;
+            }
+            return -1;
+        }
         out[len++] = (char)c;
     }
     return -1;
@@ -484,7 +501,7 @@ static int jp_skip_container(jparser *jp) {
         jp_ws(jp);
         if (open == '{') {
             char key[MAX_STRING + 64];
-            if (jp_string(jp, key, sizeof key) != 0) return -1;
+            if (jp_string(jp, key, sizeof key, NULL) != 0) return -1;
             jp_ws(jp);
             if (jp->p >= jp->end || *jp->p != ':') return -1;
             jp->p++;
@@ -509,8 +526,8 @@ static int jp_skip_value(jparser *jp) {
     if (jp->p >= jp->end) return -1;
     char c = *jp->p;
     if (c == '"') {
-        char scratch[MAX_STRING];
-        return jp_string(jp, scratch, sizeof scratch);
+        int trunc = 0;
+        return jp_string(jp, NULL, 0, &trunc);
     }
     if (c == '{' || c == '[') return jp_skip_container(jp);
     if (jp->end - jp->p >= 4 && !memcmp(jp->p, "true", 4)) {
@@ -545,8 +562,13 @@ static int jp_value(jparser *jp, jvalue *v) {
     char c = *jp->p;
 
     if (c == '"') {
+        const char *start = jp->p;
+        if (jp_string(jp, v->str, sizeof v->str, &v->truncated) != 0)
+            return -1;
         v->type = JV_STR;
-        return jp_string(jp, v->str, sizeof v->str);
+        v->raw = start;
+        v->raw_len = (size_t)(jp->p - start);
+        return 0;
     }
     if (c == '{') {
         const char *start = jp->p;
@@ -609,7 +631,7 @@ static int jp_object(jparser *jp, jobject *obj) {
         jp_ws(jp);
         if (obj->count >= MAX_JSON_PAIRS) return -1;
         jpair *pair = &obj->pairs[obj->count];
-        if (jp_string(jp, pair->key, sizeof pair->key) != 0) return -1;
+        if (jp_string(jp, pair->key, sizeof pair->key, NULL) != 0) return -1;
         jp_ws(jp);
         if (jp->p >= jp->end || *jp->p != ':') return -1;
         jp->p++;
@@ -654,7 +676,7 @@ static int json_get_ll(const jobject *obj, const char *key, long long *out) {
         *out = v->boolean;
         return 0;
     }
-    if (v->type == JV_STR) {
+    if (v->type == JV_STR && !v->truncated) {
         char *end = NULL;
         long long n = strtoll(v->str, &end, 10);
         if (end && *end == '\0') {
@@ -670,8 +692,12 @@ static int json_get_str(const jobject *obj, const char *key,
     const jvalue *v = json_get(obj, key);
     if (!v || v->type == JV_NULL) return -1;
     if (v->type != JV_STR) return -1;
-    snprintf(out, cap, "%s", v->str);
-    return 0;
+    if (!v->truncated) {
+        int n = snprintf(out, cap, "%s", v->str);
+        return (n >= 0 && (size_t)n < cap) ? 0 : -1;
+    }
+    jparser jp = { v->raw, v->raw + v->raw_len };
+    return jp_string(&jp, out, cap, NULL);
 }
 
 /* Decode ["a","b"] into a fixed array. Returns the count, or -1 on a
@@ -691,7 +717,7 @@ static int json_get_aliases(const jobject *obj, const char *key,
     if (jp.p < jp.end && *jp.p == ']') return 0;
     while (1) {
         if (count >= max) return -1;
-        if (jp_string(&jp, out[count], MAX_STRING) != 0) return -1;
+        if (jp_string(&jp, out[count], MAX_STRING, NULL) != 0) return -1;
         count++;
         jp_ws(&jp);
         if (jp.p >= jp.end) return -1;
@@ -2123,31 +2149,57 @@ static int policy_set_daily_goal(int fd, const jobject *args) {
 
 static int policy_get_setting(int fd, const jobject *args) {
     char key[MAX_STRING + 64];
-    char dflt[MAX_STRING] = "";
     if (json_get_str(args, "key", key, sizeof key) != 0) {
         reply(fd, "err missing-argument:key");
         return -1;
     }
+    char *dflt = calloc(1, MAX_RESPONSE);
+    char *out = malloc(MAX_RESPONSE);
+    if (!dflt || !out) {
+        free(dflt);
+        free(out);
+        reply(fd, "err out-of-memory");
+        return -1;
+    }
     const jvalue *v = json_get(args, "defaultValue");
-    if (v && v->type == JV_STR) snprintf(dflt, sizeof dflt, "%s", v->str);
-    char out[MAX_STRING];
-    if (setting_get(key, dflt, out, sizeof out) != 0)
+    if (v && v->type == JV_STR) {
+        if (json_get_str(args, "defaultValue", dflt, MAX_RESPONSE) != 0)
+            dflt[0] = '\0';
+    }
+    int rc = setting_get(key, dflt, out, MAX_RESPONSE);
+    free(dflt);
+    if (rc != 0) {
+        free(out);
         return reply_db_error(fd);
-    return reply_string(fd, out);
+    }
+    int r = reply_string(fd, out);
+    free(out);
+    return r;
 }
 
 static int policy_set_setting(int fd, const jobject *args) {
     char key[MAX_STRING + 64];
-    char value[MAX_STRING];
     if (json_get_str(args, "key", key, sizeof key) != 0) {
         reply(fd, "err missing-argument:key");
         return -1;
     }
-    if (json_get_str(args, "value", value, sizeof value) != 0) {
+    const jvalue *v = json_get(args, "value");
+    size_t cap = (v && v->type == JV_STR && v->truncated && v->raw_len >= MAX_STRING)
+                     ? v->raw_len + 1
+                     : MAX_STRING;
+    char *value = malloc(cap);
+    if (!value) {
+        reply(fd, "err out-of-memory");
+        return -1;
+    }
+    if (json_get_str(args, "value", value, cap) != 0) {
+        free(value);
         reply(fd, "err missing-argument:value");
         return -1;
     }
-    if (setting_set(key, value) != 0) return reply_db_error(fd);
+    int rc = setting_set(key, value);
+    free(value);
+    if (rc != 0) return reply_db_error(fd);
     return ok_null(fd);
 }
 
@@ -2538,6 +2590,8 @@ static void serve_policy(int fd, const char *method, const char *payload) {
 static void serve_system(int fd, const char *method) {
     if (!strcmp(method, "ping")) {
         reply(fd, "ok pong");
+    } else if (!strcmp(method, "compat")) {
+        reply(fd, "ok {\"d_version\":%d}", SCREENGUARD_D_VERSION);
     } else if (!strcmp(method, "status")) {
         int ready = db_ready();
         reply(fd, "ok pid=%ld db=%s ready=%d writes=%lld uptime=%ld",
@@ -2673,6 +2727,9 @@ int main(int argc, char **argv) {
             check_only = 1;
         } else if (!strcmp(argv[i], "--verbose")) {
             g_verbose = 1;
+        } else if (!strcmp(argv[i], "--d-version")) {
+            printf("%d\n", SCREENGUARD_D_VERSION);
+            return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(argv[0]);
             return 0;

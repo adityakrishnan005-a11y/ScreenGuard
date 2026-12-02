@@ -33,6 +33,7 @@ _is_ours() { # $1: pid -> true when /proc/<pid>/exe basename is screenguard* or 
   local exe base rt
   exe="$(readlink -f "/proc/$1/exe" 2>/dev/null)" || return 1
   base="${exe##*/}"
+  base="${base% (deleted)}"
   case "$base" in screenguard*|digiwelld*) ;; *) return 1 ;; esac
   # Do not cross session boundaries. A process running under a different
   # XDG_RUNTIME_DIR belongs to another login, sandbox or test install; it
@@ -57,6 +58,7 @@ sg_pids() { # $@ = basenames
     [ "$pid" = "$$" ] && continue
     exe="$(readlink -f "$d/exe" 2>/dev/null)" || continue
     base="${exe##*/}"
+    base="${base% (deleted)}"
     for want in "$@"; do
       if [ "$base" = "$want" ]; then
         echo "$pid"

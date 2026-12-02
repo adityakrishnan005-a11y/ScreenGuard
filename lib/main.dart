@@ -40,6 +40,7 @@ void main(List<String> args) {
     String? timesUpApp;
     String? focusBlockApp;
     int? focusBlockPid;
+    int? openWrapCycle;
     for (final arg in args) {
       if (arg.startsWith('--times-up=')) {
         timesUpApp = arg.substring(11).trim();
@@ -47,6 +48,8 @@ void main(List<String> args) {
         focusBlockApp = arg.substring(14).trim();
       } else if (arg.startsWith('--pid=')) {
         focusBlockPid = int.tryParse(arg.substring(6).trim());
+      } else if (arg.startsWith('--open-wrap=')) {
+        openWrapCycle = int.tryParse(arg.substring(12).trim());
       }
     }
 
@@ -62,6 +65,7 @@ void main(List<String> args) {
           timesUpApp: timesUpApp,
           focusBlockApp: focusBlockApp,
           focusBlockPid: focusBlockPid,
+          openWrapCycle: openWrapCycle,
           resolver: resolver,
         ),
       ),
@@ -79,6 +83,7 @@ class MyApp extends StatefulWidget {
   final String? timesUpApp;
   final String? focusBlockApp;
   final int? focusBlockPid;
+  final int? openWrapCycle;
   final AppResolver resolver;
 
   const MyApp({
@@ -86,6 +91,7 @@ class MyApp extends StatefulWidget {
     this.timesUpApp,
     this.focusBlockApp,
     this.focusBlockPid,
+    this.openWrapCycle,
     required this.resolver,
   });
 
@@ -125,7 +131,10 @@ class _MyAppState extends State<MyApp> {
         onFinished: () => setState(() => _firstRunDone = true),
       );
     } else {
-      homeWidget = const MainShell();
+      homeWidget = MainShell(
+        initialTab: widget.openWrapCycle != null ? 2 : 0,
+        initialWrapCycle: widget.openWrapCycle,
+      );
       if (widget.timesUpApp != null && widget.timesUpApp!.isNotEmpty) {
         final meta = widget.resolver.resolve(widget.timesUpApp!);
         homeWidget = TimesUpScreen(

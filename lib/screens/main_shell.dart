@@ -4,6 +4,7 @@ import 'package:screenguard/screens/dashboard.dart';
 import 'package:screenguard/screens/focus_screen.dart';
 import 'package:screenguard/screens/reports_screen.dart';
 import 'package:screenguard/screens/settings_screen.dart';
+import 'package:screenguard/screens/wrap_report_screen.dart';
 import 'package:screenguard/services/daemon_service.dart';
 import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/services/feedback_service.dart';
@@ -14,7 +15,14 @@ import 'package:screenguard/widgets/daemon_status_banner.dart';
 import 'package:screenguard/widgets/feedback_dialog.dart';
 
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  const MainShell({
+    super.key,
+    this.initialTab = 0,
+    this.initialWrapCycle,
+  });
+
+  final int initialTab;
+  final int? initialWrapCycle;
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -51,6 +59,7 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
+    _currentIndex = widget.initialTab.clamp(0, _destinations.length - 1);
     final api = Provider.of<ScreenGuardApi>(context, listen: false);
     _pages = [
       const DashboardScreen(),
@@ -60,6 +69,15 @@ class _MainShellState extends State<MainShell> {
     ];
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final wrapCycle = widget.initialWrapCycle;
+      if (wrapCycle != null && mounted) {
+        _goToTab(2);
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => WrapReportScreen(initialCycle: wrapCycle),
+          ),
+        );
+      }
       final daemonService = Provider.of<DaemonService>(context, listen: false);
 
       // Post-update banner: if the binary changed since the last run (any

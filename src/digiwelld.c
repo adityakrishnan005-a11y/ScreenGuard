@@ -60,6 +60,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "d_version.h"
+
 #define MAX_REQUEST     65536
 #define MAX_RESPONSE    65536
 #define BACKLOG         32
@@ -138,6 +140,7 @@ static char g_usage_socket[PATH_MAX];
 static char g_policy_socket[PATH_MAX];
 static char g_store_socket[PATH_MAX];
 static int  g_no_spawn = 0;
+static int  g_compat_mismatch = 0;
 static time_t g_started_at = 0;
 
 /* ------------------------------------------------------------------ utils */
@@ -491,24 +494,32 @@ static void serve_system(int client, const char *method, const char *payload) {
     (void)payload;
     if (!strcmp(method, "ping")) {
         reply(client, "ok pong");
+    } else if (!strcmp(method, "compat")) {
+        reply(client,
+              "ok {\"d_version\":%d,\"daemon\":\"%s\",\"compatible\":%s}",
+              SCREENGUARD_D_VERSION,
+              g_compat_mismatch ? "incompatible" : child_state(&g_daemon),
+              g_compat_mismatch ? "false" : "true");
     } else if (!strcmp(method, "status")) {
         reply(client,
               "ok pid=%ld child=%ld session=%ld usage=%ld policy=%ld store=%ld "
               "uptime=%ld backend=%s locked=%d daemon=%s worker=%s "
               "usage_state=%s policy_state=%s store_state=%s crashes=%d "
               "session_crashes=%d usage_crashes=%d policy_crashes=%d "
-              "store_crashes=%d",
+              "store_crashes=%d d_version=%d compatible=%d",
               (long)getpid(), (long)g_daemon.pid, (long)g_session.pid,
               (long)g_usage.pid, (long)g_policy.pid, (long)g_store.pid,
               (long)(time(NULL) - g_started_at),
               g_backend_path[0] ? g_backend_path : "-",
               g_storage_fd >= 0,
-              child_state(&g_daemon), child_state(&g_session),
+              g_compat_mismatch ? "incompatible" : child_state(&g_daemon),
+              child_state(&g_session),
               child_state(&g_usage), child_state(&g_policy),
               child_state(&g_store),
               g_daemon.crash_count, g_session.crash_count,
               g_usage.crash_count, g_policy.crash_count,
-              g_store.crash_count);
+              g_store.crash_count,
+              SCREENGUARD_D_VERSION, !g_compat_mismatch);
     } else if (!strcmp(method, "restart")) {
         if (g_no_spawn) {
             reply(client, "err spawn-disabled");
@@ -697,6 +708,9 @@ static void child_spawn(child_proc *child) {
          * advance policy state behind the worker's back, and does not keep a
          * second SQLite writer for sessions and events. */
         if (child == &g_daemon) {
+            char dver_buf[16];
+            snprintf(dver_buf, sizeof dver_buf, "%d", SCREENGUARD_D_VERSION);
+            setenv("SCREENGUARD_EXPECTED_D_VERSION", dver_buf, 1);
             if (g_session.enabled && g_session_socket[0])
                 setenv("SCREENGUARD_SESSION_SOCKET", g_session_socket, 1);
             else
@@ -827,6 +841,82 @@ static void child_reset_budget(child_proc *child, long spawn_at) {
 
 /* ------------------------------------------------------------------- main */
 
+static int check_child_d_version(const char *name, const char *path) {
+    int pfd[2];
+    if (pipe(pfd) < 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        char *const args[] = { (char *)path, (char *)"--d-version", NULL };
+        execvp(path, args);
+        _exit(127);
+    }
+    close(pfd[1]);
+
+    char buf[64];
+    size_t off = 0;
+    struct pollfd pf = { .fd = pfd[0], .events = POLLIN, .revents = 0 };
+    long deadline = now_ms() + 2000;
+    while (off + 1 < sizeof buf) {
+        long rem = deadline - now_ms();
+        if (rem <= 0) break;
+        int pr = poll(&pf, 1, (int)rem);
+        if (pr <= 0) break;
+        ssize_t n = read(pfd[0], buf + off, sizeof buf - 1 - off);
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+    close(pfd[0]);
+    buf[off] = '\0';
+
+    int status = 0;
+    pid_t r = -1;
+    for (int i = 0; i < 20; i++) {
+        r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) break;
+        struct timespec ts = { 0, 50 * 1000 * 1000 };
+        nanosleep(&ts, NULL);
+    }
+    if (r != pid) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        logmsg("%s (%s) timed out on --d-version check", name, path);
+        return -1;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        logmsg("%s (%s) rejected: missing or failed --d-version (expected D%d)",
+               name, path, SCREENGUARD_D_VERSION);
+        return -1;
+    }
+    char *endp = NULL;
+    long dver = strtol(buf, &endp, 10);
+    if (endp == buf) {
+        logmsg("%s (%s) rejected: unreadable --d-version '%s'", name, path, buf);
+        return -1;
+    }
+    while (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n') {
+        endp++;
+    }
+    if (*endp != '\0' || dver != SCREENGUARD_D_VERSION) {
+        logmsg("%s (%s) rejected: D-version mismatch (got '%s', expected D%d)",
+               name, path, buf, SCREENGUARD_D_VERSION);
+        return -1;
+    }
+    return 0;
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
         "usage: %s [options] [-- daemon-args...]\n"
@@ -886,6 +976,9 @@ int main(int argc, char **argv) {
             snprintf(g_backend_path, sizeof g_backend_path, "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--no-spawn")) {
             g_no_spawn = 1;
+        } else if (!strcmp(argv[i], "--d-version")) {
+            printf("%d\n", SCREENGUARD_D_VERSION);
+            return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(argv[0]);
             return 0;
@@ -1042,6 +1135,47 @@ int main(int argc, char **argv) {
     }
 
     openlog("digiwelld", LOG_PID | LOG_CONS, LOG_USER);
+
+    if (!g_no_spawn) {
+        if (check_child_d_version("daemon", g_daemon.path) != 0) {
+            g_compat_mismatch = 1;
+            g_daemon.enabled = 0;
+            g_daemon.gave_up = 1;
+        }
+        if (g_session.enabled &&
+            check_child_d_version("session-worker", g_session.path) != 0) {
+            g_compat_mismatch = 1;
+            g_session.enabled = 0;
+            g_session.gave_up = 1;
+        }
+        if (g_usage.enabled &&
+            check_child_d_version("usage-worker", g_usage.path) != 0) {
+            g_compat_mismatch = 1;
+            g_usage.enabled = 0;
+            g_usage.gave_up = 1;
+        }
+        if (g_policy.enabled &&
+            check_child_d_version("policy-worker", g_policy.path) != 0) {
+            g_compat_mismatch = 1;
+            g_policy.enabled = 0;
+            g_policy.gave_up = 1;
+        }
+        if (g_store.enabled &&
+            check_child_d_version("store-worker", g_store.path) != 0) {
+            g_compat_mismatch = 1;
+            g_store.enabled = 0;
+            g_store.gave_up = 1;
+        }
+        if (g_compat_mismatch) {
+            g_daemon.enabled = 0;
+            g_daemon.gave_up = 1;
+            g_session.enabled = 0;
+            g_usage.enabled = 0;
+            g_policy.enabled = 0;
+            g_store.enabled = 0;
+            logmsg("D-version mismatch detected; refusing to spawn incompatible children");
+        }
+    }
 
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;

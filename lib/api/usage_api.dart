@@ -104,6 +104,22 @@ class UsageApi {
       ) as List)
           .cast<Map<String, dynamic>>();
 
+  /// Daily active totals across an arbitrary local date window `[from, to]`.
+  List<Map<String, dynamic>> dailyTotalsForRange(DateTime from, DateTime to) =>
+      (_t.call(
+        'usage',
+        'dailyTotals',
+        {
+          'from': from.millisecondsSinceEpoch,
+          'to': to.millisecondsSinceEpoch,
+        },
+      ) as List)
+          .cast<Map<String, dynamic>>();
+
+  /// Install anchor timestamp in milliseconds since epoch (`installed_at_ms`).
+  int getInstallMs() =>
+      _t.call('usage', 'getInstallMs', const {}) as int;
+
   /// Mirrors `DatabaseService.perAppForRange`.
   List<Map<String, dynamic>> perAppForRange(
     DateTime from,
@@ -130,4 +146,16 @@ class UsageApi {
           'to': to.millisecondsSinceEpoch,
         },
       ) as int;
+
+  /// Mirrors `DatabaseService.detailedReport` / C `usage detailedReport`.
+  Map<String, dynamic> detailedReport(DateTime from, DateTime to) =>
+      (_t.call(
+        'usage',
+        'detailedReport',
+        {
+          'from': from.millisecondsSinceEpoch,
+          'to': to.millisecondsSinceEpoch,
+        },
+      ) as Map)
+          .cast<String, dynamic>();
 }

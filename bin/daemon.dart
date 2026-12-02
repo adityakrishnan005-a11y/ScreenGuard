@@ -9,13 +9,31 @@ import 'package:screenguard/services/session_backend.dart';
 import 'package:screenguard/services/store_backend.dart';
 import 'package:screenguard/services/tracker.dart';
 import 'package:screenguard/services/crash_reporter.dart';
+import 'package:screenguard/services/d_version.dart';
 import 'package:screenguard/services/feedback_service.dart';
 import 'package:screenguard/services/update_checker.dart';
+import 'package:screenguard/services/wrap_report_service.dart';
 
 // Top-level reference prevents Garbage Collection from releasing the OS file lock
 RandomAccessFile? _daemonLockFile;
 
-void main() async {
+void main(List<String> args) async {
+  if (args.contains('--d-version')) {
+    stdout.writeln(DVersion.current);
+    exit(0);
+  }
+
+  final expectedD = Platform.environment['SCREENGUARD_EXPECTED_D_VERSION'];
+  if (expectedD != null && expectedD.isNotEmpty) {
+    final parsed = int.tryParse(expectedD.trim());
+    if (parsed != DVersion.current) {
+      stderr.writeln(
+        '[screenguard-daemon] D-version mismatch: supervisor expects D$expectedD, daemon is ${DVersion.label}.',
+      );
+      exit(2);
+    }
+  }
+
   final crashReporter = CrashReporter();
 
   // Check for unclean shutdown from previous run
@@ -53,7 +71,12 @@ void main() async {
     // writes locally exactly as before.
     final storeSocket = Platform.environment['SCREENGUARD_STORE_SOCKET'];
     if (storeSocket != null && storeSocket.isNotEmpty) {
-      db.writeSink = StoreWriteSink(BrokerTransport(socketPath: storeSocket));
+      db.writeSink = StoreWriteSink(
+        BrokerTransport(
+          socketPath: storeSocket,
+          expectedDVersion: DVersion.current,
+        ),
+      );
       stderr.writeln('[screenguard-daemon] storage writer: digiwelld-store');
     }
     // Both this entrypoint and tracker.run() call init(); DatabaseService
@@ -99,9 +122,19 @@ void main() async {
     Timer.periodic(const Duration(minutes: 5), (_) {
       crashReporter.writeHeartbeat();
       crashReporter.maybeSendDailyActivePing();
+      WrapReportService.checkAndNotifyIfCompleted(
+        usage: api.usage,
+        policy: api.policy,
+      );
     });
     crashReporter.writeHeartbeat(); // Write initial heartbeat immediately
     crashReporter.maybeSendDailyActivePing(); // Daily active user ping if not yet recorded today
+    unawaited(
+      WrapReportService.checkAndNotifyIfCompleted(
+        usage: api.usage,
+        policy: api.policy,
+      ),
+    );
 
     // Register clean shutdown handlers
     void onShutdown() {

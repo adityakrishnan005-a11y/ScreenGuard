@@ -9,6 +9,7 @@ import 'package:screenguard/services/backend/x11_backend.dart';
 import 'package:screenguard/services/backend/gnome_wayland_backend.dart';
 import 'package:screenguard/services/backend/cinnamon_backend.dart';
 import 'package:screenguard/services/app_resolver.dart';
+import 'package:screenguard/services/d_version.dart';
 import 'package:screenguard/services/notification_service.dart';
 import 'package:screenguard/services/app_killer.dart';
 import 'package:screenguard/services/session_memory.dart';
@@ -467,14 +468,24 @@ class Tracker {
   /// writer and both processes would insert the same cycle. When the worker
   /// socket is configured, this reads through it and reports the tick as
   /// unavailable while it restarts, instead of falling back and racing it.
+  BrokerTransport? _policyTransport;
+  String? _policyTransportPath;
+
   _FocusRead _readFocusState() {
     final path = Platform.environment['SCREENGUARD_POLICY_SOCKET'];
     if (path == null || path.isEmpty) {
       return _FocusRead(true, db.getActiveFocusState());
     }
+    if (_policyTransport == null || _policyTransportPath != path) {
+      _policyTransportPath = path;
+      _policyTransport = BrokerTransport(
+        socketPath: path,
+        expectedDVersion: DVersion.current,
+      );
+    }
     try {
-      final state = BrokerTransport(socketPath: path)
-          .call('policy', 'getActiveFocusState', const {});
+      final state =
+          _policyTransport!.call('policy', 'getActiveFocusState', const {});
       return _FocusRead(true, state as Map<String, dynamic>?);
     } on TransportException {
       return const _FocusRead(false, null);

@@ -44,6 +44,24 @@ class NotificationService {
     return null;
   }
 
+  /// Resolves the installed `screenguard` GUI binary for clickable notifications.
+  static String findGuiBinary() {
+    final home = Platform.environment['HOME'] ?? '';
+    final candidates = [
+      '${File(Platform.resolvedExecutable).parent.path}/screenguard',
+      '$home/.local/opt/screenguard/screenguard',
+      '$home/.local/bin/screenguard',
+      '/opt/screenguard/screenguard',
+      '/usr/local/bin/screenguard',
+      '/usr/bin/screenguard',
+      'build/linux/x64/release/bundle/screenguard',
+    ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    return 'screenguard';
+  }
+
   /// Sends a desktop notification and plays the associated audio cue
   /// according to user preferences stored in SQLite.
   static Future<void> show({
@@ -55,6 +73,8 @@ class NotificationService {
     String urgency = 'normal',
     int timeoutMs = 5000,
     bool playSound = true,
+    String? actionLabel,
+    String? actionCommand,
   }) async {
     final notifyGlobal = policy.isNotificationsGloballyEnabled();
     final notifyEvent = policy.isEventNotificationEnabled(eventKey);
@@ -69,15 +89,20 @@ class NotificationService {
 
         final bin = _findNotifyBinary();
         if (bin != null) {
+          final args = <String>[
+            '-t', title,
+            '-b', body,
+            '-i', icon,
+            '-u', urgency,
+            '-e', timeoutMs.toString(),
+            if (actionCommand != null && actionCommand.isNotEmpty) ...[
+              '-l', actionLabel ?? 'Open',
+              '-c', actionCommand,
+            ],
+          ];
           Process.run(
             bin,
-            [
-              '-t', title,
-              '-b', body,
-              '-i', icon,
-              '-u', urgency,
-              '-e', timeoutMs.toString(),
-            ],
+            args,
             environment: {
               ...Platform.environment,
               'DBUS_SESSION_BUS_ADDRESS': dbusBus,

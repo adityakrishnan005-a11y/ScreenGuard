@@ -1,5 +1,19 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:screenguard/api/policy_api.dart';
+import 'package:screenguard/api/transport.dart';
 import 'package:screenguard/services/feedback_service.dart';
+
+class _FailingPolicyTransport implements Transport {
+  _FailingPolicyTransport(this.reason);
+  final String reason;
+
+  @override
+  Object? call(String domain, String method, Map<String, Object?> args) {
+    throw TransportException(reason);
+  }
+}
 
 void main() {
   group('version gating', () {
@@ -111,6 +125,29 @@ void main() {
 
     test('tolerates a missing action list', () {
       expect(FeedbackService.actionsOf({}), isEmpty);
+    });
+  });
+
+  group('error resilience', () {
+    test('checkIfDue, fetchAndStore, and notifyIfNew swallow policy failures',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response.statusCode = 200;
+        req.response.write('{"id": "test-prompt", "title": "Hi"}');
+        await req.response.close();
+      });
+
+      final failing = FeedbackService(
+        policy: PolicyApi(_FailingPolicyTransport('bad-json')),
+        endpoint: 'http://127.0.0.1:${server.port}/feedback.json',
+      );
+
+      expect(await failing.fetchAndStore(), isFalse);
+      expect(await failing.checkIfDue(), isFalse);
+      expect(await failing.checkNow(), isFalse);
+      await failing.notifyIfNew();
     });
   });
 }

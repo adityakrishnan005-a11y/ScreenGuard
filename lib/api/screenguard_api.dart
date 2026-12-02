@@ -1,3 +1,4 @@
+import 'package:screenguard/services/d_version.dart';
 import 'package:screenguard/services/db.dart';
 import 'package:screenguard/services/tracker.dart';
 
@@ -80,7 +81,10 @@ class ScreenGuardApi {
             return ScreenGuardDispatch(db: local, allowStorage: false);
           });
     final Transport t = AutoTransport(
-      primary: BrokerTransport(socketPath: brokerSocket),
+      primary: BrokerTransport(
+        socketPath: brokerSocket,
+        expectedDVersion: DVersion.current,
+      ),
       fallback: fallback,
     );
     return ScreenGuardApi._(
@@ -88,6 +92,16 @@ class ScreenGuardApi {
       policy: PolicyApi(t),
       maintenance: MaintenanceApi(t),
       transport: t,
+    );
+  }
+
+  /// GUI-shaped facade backed by an explicit [Transport] (for tests).
+  factory ScreenGuardApi.fromTransport(Transport transport) {
+    return ScreenGuardApi._(
+      usage: UsageApi(transport),
+      policy: PolicyApi(transport),
+      maintenance: MaintenanceApi(transport),
+      transport: transport,
     );
   }
 

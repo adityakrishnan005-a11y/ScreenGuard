@@ -81,13 +81,64 @@ class LocalTransport implements Transport {
 /// A blocking unix-socket client. Synchronous on purpose: the domain façade
 /// is synchronous, and a local socket round trip costs microseconds.
 class BrokerTransport implements Transport {
-  BrokerTransport({String? socketPath})
+  BrokerTransport({String? socketPath, this.expectedDVersion})
       : socketPath = socketPath ?? brokerSocketPath();
 
   final String socketPath;
 
+  /// When non-null, verifies `system compat` reports this exact `d_version`
+  /// before forwarding any other request. Any pre-D-version broker
+  /// (`err unknown-method`) or mismatched version throws
+  /// `TransportException('d-version-mismatch')`.
+  final int? expectedDVersion;
+  bool _compatVerified = false;
+
+  void resetCompatCache() {
+    _compatVerified = false;
+  }
+
   @override
   Object? call(String domain, String method, Map<String, Object?> args) {
+    final isCompatProbe = domain == 'system' && method == 'compat';
+    if (expectedDVersion != null && !_compatVerified && !isCompatProbe) {
+      _verifyCompat();
+    }
+    try {
+      return _rawCall(domain, method, args);
+    } on TransportException catch (e) {
+      if (e.reason == 'broker-unreachable' ||
+          e.reason == 'broker-connect-failed' ||
+          e.reason == 'broker-timeout' ||
+          e.reason == 'empty-response' ||
+          e.reason == 'transport-failed') {
+        _compatVerified = false;
+      }
+      rethrow;
+    }
+  }
+
+  void _verifyCompat() {
+    final Object? reply;
+    try {
+      reply = _rawCall('system', 'compat', const {});
+    } on TransportException catch (e) {
+      if (e.reason == 'unknown-method' || e.reason == 'malformed-response') {
+        throw TransportException('d-version-mismatch');
+      }
+      rethrow;
+    }
+    if (reply is! Map) {
+      throw TransportException('d-version-mismatch');
+    }
+    final dver = (reply['d_version'] as num?)?.toInt();
+    final compatible = reply['compatible'] != false;
+    if (dver != expectedDVersion || !compatible) {
+      throw TransportException('d-version-mismatch');
+    }
+    _compatVerified = true;
+  }
+
+  Object? _rawCall(String domain, String method, Map<String, Object?> args) {
     final request = '$domain $method ${encodeWire(args)}\n';
 
     SyncUnixSocket socket;
@@ -141,13 +192,13 @@ class BrokerTransport implements Transport {
   }
 }
 
-/// Tries the broker first. Only when the broker *socket* is missing does it
-/// answer from the in-process dispatch, so the app keeps working on installs
-/// that predate the broker or while nothing is running.
+/// Tries the broker first. When the broker *socket* is missing—or when the
+/// running broker fails the `D-version` compatibility handshake—it refuses to
+/// interact with the incompatible broker and answers from the read-only
+/// in-process dispatch instead.
 ///
-/// A broker that is up but whose daemon is down is never bypassed: the honest
-/// answer is `err daemon-unavailable`, not a silent read of the database
-/// behind the daemon's back.
+/// A compatible broker that is up but whose daemon is down is never bypassed:
+/// the honest answer is `err daemon-unavailable`.
 class AutoTransport implements Transport {
   AutoTransport({required this.primary, required this.fallback});
 
@@ -158,15 +209,25 @@ class AutoTransport implements Transport {
   /// a call actually succeeds through the broker, nothing is brokered.
   bool usedFallback = true;
 
+  /// True when the broker socket responded with a `D-version` mismatch.
+  bool incompatibleBroker = false;
+
   @override
   Object? call(String domain, String method, Map<String, Object?> args) {
     try {
       final result = primary.call(domain, method, args);
       usedFallback = false;
+      incompatibleBroker = false;
       return result;
     } on TransportException catch (e) {
+      if (e.reason == 'd-version-mismatch') {
+        incompatibleBroker = true;
+        usedFallback = true;
+        return fallback.call(domain, method, args);
+      }
       if (e.reason != 'broker-unreachable') rethrow;
     }
+    incompatibleBroker = false;
     usedFallback = true;
     return fallback.call(domain, method, args);
   }
