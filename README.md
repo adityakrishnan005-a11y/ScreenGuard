@@ -19,7 +19,7 @@
 
 </div>
 
-**For a quick look:** [Linux Digital Wellbeing Is Getting a Major Upgrade on Dec 27 | ScreenGuard](https://youtu.be/nSE3R01HKMw)
+**For a quick look:** [Preview of the upcoming UI](https://youtu.be/nSE3R01HKMw)
 
 **ScreenGuard** is an open-source, privacy-first desktop application built in Flutter for Linux. It brings active **Android-style Digital Wellbeing**, **Daily App Limit Lockouts**, and **Focus Mode Pomodoro Session Blocking** directly to the Linux desktop.
 
