@@ -150,18 +150,84 @@ In the spirit of open-source transparency and clear attribution, here is the exa
 
 ## Architecture
 
+ScreenGuard is a Flutter GUI plus a native background stack. The GUI never
+opens SQLite directly for writes; every read and write crosses one of five
+explicit domains over a local socket.
+
 ```mermaid
 graph TD
-    A[ScreenGuard Flutter GUI] -->|SQLite WAL| DB[(usage.db)]
-    B[screenguard-daemon] -->|SQLite WAL| DB
-    B -->|Poll active window| C{Display Server}
-    C -->|Wayland GNOME| D[GNOME Shell Extension D-Bus]
-    C -->|X11 Desktop| E[X11 EWMH xprop / xdotool]
-    B -->|Enforce Limits & Focus| F[Desktop Notification / Minimize Window]
+    subgraph GUI["Flutter GUI — screenguard"]
+        A[ScreenGuardApi] --> D[dispatch · system / usage / policy / tracking / storage]
+        D --> T[BrokerTransport · AF_UNIX]
+        T -.unreachable or D-version mismatch.-> F[read-only fallback]
+    end
+
+    T -->|"control.sock"| DD["digiwelld · C supervisor & front door"]
+    DD --> S["digiwelld-store · C<br/>single SQLite writer"]
+    DD --> P["digiwelld-policy · C<br/>limits, focus, settings"]
+    DD --> U["digiwelld-usage · C<br/>read-only analytics"]
+    DD --> SE["digiwelld-session · C<br/>crash-safe journal"]
+    DD --> DA["screenguard-daemon · Dart<br/>observe, enforce, schedule"]
+
+    S --> DB[("usage.db · SQLite WAL")]
+    DA --> N["screenguard-notify · C"]
+    DA --> K["screenguard-killer · C"]
+    DA --> X11["xprop / xdotool (X11)"]
+    DA <-->|"D-Bus"| EXT["GNOME Shell extension · GJS"]
 ```
 
-* **GUI App**: Built using Flutter & Material 3.
-* **Daemon (`screenguard-daemon`)**: Lightweight background service compiling to a single native binary. It is currently written in Dart; the v1.5 roadmap targets a behavior-preserving C port with the same SQLite schema and control interfaces.
+| Piece | Job |
+|---|---|
+| `digiwelld` (C) | front door: `SO_PEERCRED` auth, domain routing, storage write-lock, child supervision, `system.*` |
+| `digiwelld-store` (C) | the single SQLite writer — no more `database is locked` |
+| `digiwelld-policy` (C) | app limits, focus profiles, settings; sole owner of the Pomodoro state machine |
+| `digiwelld-usage` (C) | read-only analytics + `.desktop` category scanner |
+| `digiwelld-session` (C) | crash-safe session journal, honest recovery gaps |
+| `screenguard-daemon` (Dart) | active-window observer and enforcer |
+| `screenguard-notify` / `screenguard-killer` (C) | notifications with click actions, window helpers |
+| GNOME Shell extension (GJS) | Wayland active-window source over D-Bus, with a caller gate |
+| GUI (Flutter) | `ScreenGuardApi` → domains → AF_UNIX, with a read-only fallback |
+
+### D-version (D1): one daemon, any UI
+
+> **The highlight of the 1.2 architecture:** the daemon and the UI are
+> versioned *separately*. `D1` is a protocol generation — not an app
+> release number, not a build hash.
+
+**Why it exists — no stale-daemon surprises.** Every binary answers
+`--d-version` and `system.compat`. `install.sh` refuses a bundle whose
+binaries disagree, `digiwelld` refuses to spawn a child with a mismatched
+D-version, and the GUI transport rejects a mismatched (or legacy) broker
+instead of guessing. A half-upgraded install therefore fails loudly and
+gets cleanly reinstalled/restarted, instead of the UI silently talking the
+wrong protocol to an old daemon and corrupting state.
+
+**What it unlocks — front-ends are interchangeable.** Because the gate is a
+version number, **any client that speaks `D1` works with any `D1` daemon**:
+today that's the Flutter GUI; tomorrow it can be a Waybar module, a GNOME
+Shell widget, a TUI or a CLI — written against `control.sock` without
+forking or rebuilding the daemon. The UI can be redesigned or replaced
+freely, and daemon internals can change freely, as long as `D` stays put.
+The full client contract is in
+[`docs/ARCHITECTURE.md` §6 and §13](docs/ARCHITECTURE.md).
+
+### C migration status
+
+Short version: **the data path is C; the observer is the last Dart piece.**
+
+| In C99 today | Still Dart / Flutter |
+|---|---|
+| `digiwelld` supervisor, `digiwelld-store`, `digiwelld-policy`, `digiwelld-usage`, `digiwelld-session`, `screenguard-notify`, `screenguard-killer`, `cinnamon_focus` | `screenguard-daemon` (active-window observer/enforcer) — a behaviour-preserving C port is the v1.5 goal; the GUI (Flutter, by design) |
+
+What it means: recording, storing and deciding (limits/Focus state) run in
+small, auditable C processes with per-process crash containment — no GC or
+JIT pauses in the data path — while the observer and UI can iterate fast
+without ever touching storage guarantees.
+
+> 📖 The full deep dive — supervision policy, socket map, every domain and
+> method, the extension's caller gate, the storage model and how to write a
+> third-party client — lives in **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)**.
+
 * **Extension (`screenguard@screenguard.app`)**: Native GNOME Shell Extension exporting active window title/class over D-Bus (`org.gnome.Shell.Extensions.ScreenGuard`).
 * **X11 Backend**: Standard EWMH `_NET_ACTIVE_WINDOW` query via `xprop` and window minimization via `xdotool`.
 
