@@ -5,7 +5,13 @@ import 'package:screenguard/theme/app_theme.dart';
 class AppPieChart extends StatefulWidget {
   final List<Map<String, dynamic>> perApp;
   final int idleMs;
-  const AppPieChart({super.key, required this.perApp, this.idleMs = 0});
+  final VoidCallback? onTap;
+  const AppPieChart({
+    super.key,
+    required this.perApp,
+    this.idleMs = 0,
+    this.onTap,
+  });
 
   @override
   State<AppPieChart> createState() => _AppPieChartState();
@@ -13,6 +19,30 @@ class AppPieChart extends StatefulWidget {
 
 class _AppPieChartState extends State<AppPieChart> {
   int _touchedIndex = -1;
+  DateTime? _lastTapAt;
+
+  void _triggerTap() {
+    final cb = widget.onTap;
+    if (cb == null) return;
+    final now = DateTime.now();
+    if (_lastTapAt != null && now.difference(_lastTapAt!).inMilliseconds < 250) {
+      return;
+    }
+    _lastTapAt = now;
+    cb();
+  }
+
+  Widget _wrapInteractive(Widget child) {
+    if (widget.onTap == null) return child;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _triggerTap,
+        child: child,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -23,7 +53,7 @@ class _AppPieChartState extends State<AppPieChart> {
 
     if (totalMs == 0) {
       final isDark = Theme.of(context).brightness == Brightness.dark;
-      return SizedBox(
+      return _wrapInteractive(SizedBox(
         height: 186,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -66,7 +96,7 @@ class _AppPieChartState extends State<AppPieChart> {
             ),
           ],
         ),
-      );
+      ));
     }
 
     final sections = <PieChartSectionData>[];
@@ -129,7 +159,7 @@ class _AppPieChartState extends State<AppPieChart> {
       ));
     }
 
-    return Column(
+    return _wrapInteractive(Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         SizedBox(
@@ -138,6 +168,9 @@ class _AppPieChartState extends State<AppPieChart> {
             PieChartData(
               pieTouchData: PieTouchData(
                 touchCallback: (FlTouchEvent event, pieTouchResponse) {
+                  if (event is FlTapUpEvent && widget.onTap != null) {
+                    _triggerTap();
+                  }
                   setState(() {
                     if (!event.isInterestedForInteractions ||
                         pieTouchResponse == null ||
@@ -182,7 +215,7 @@ class _AppPieChartState extends State<AppPieChart> {
           ],
         ),
       ],
-    );
+    ));
   }
 }
 

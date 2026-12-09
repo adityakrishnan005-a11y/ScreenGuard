@@ -2,8 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:screenguard/services/crash_reporter.dart';
+import 'package:screenguard/services/d_version.dart';
 import 'package:screenguard/services/daemon_service.dart';
-import 'package:screenguard/services/db.dart';
+import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/services/feedback_service.dart';
 import 'package:screenguard/services/sound_service.dart';
 import 'package:screenguard/services/theme_service.dart';
@@ -12,9 +13,10 @@ import 'package:screenguard/screens/crash_reports_screen.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/ui/adaptive.dart';
 import 'package:screenguard/widgets/app_section.dart';
+import 'package:screenguard/widgets/daemon_status_banner.dart';
 
 class SettingsScreen extends StatefulWidget {
-  final DatabaseService db;
+  final ScreenGuardApi api;
   final int initialTabIndex;
 
   /// When true the screen is rendered inside [MainShell] and must not provide
@@ -23,7 +25,7 @@ class SettingsScreen extends StatefulWidget {
 
   const SettingsScreen({
     super.key,
-    required this.db,
+    required this.api,
     this.initialTabIndex = 0,
     this.embedded = false,
   });
@@ -71,6 +73,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _includeBeta;
   late String _checkFrequency;
   late bool _crashReportingEnabled;
+  bool _crashReporterConfigured = false;
   bool _isCheckingUpdate = false;
   bool _isInstallingUpdate = false;
   bool _isSendingTestCrash = false;
@@ -95,38 +98,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _loadSettings() {
     // Tab 1: General
-    _notificationsEnabled = widget.db.isNotificationsGloballyEnabled();
-    _soundEnabled = widget.db.isSoundGloballyEnabled();
-    _soundTheme = widget.db.getSoundTheme();
-    _customSoundPath = widget.db.getCustomSoundPath();
+    _notificationsEnabled = widget.api.policy.isNotificationsGloballyEnabled();
+    _soundEnabled = widget.api.policy.isSoundGloballyEnabled();
+    _soundTheme = widget.api.policy.getSoundTheme();
+    _customSoundPath = widget.api.policy.getCustomSoundPath();
 
-    _notifyGoal50 = widget.db.isEventNotificationEnabled('daily_goal_50');
-    _soundGoal50 = widget.db.isEventSoundEnabled('daily_goal_50');
-    _notifyGoal100 = widget.db.isEventNotificationEnabled('daily_goal_100');
-    _soundGoal100 = widget.db.isEventSoundEnabled('daily_goal_100');
-    _notifyGoalOvertime = widget.db.isEventNotificationEnabled('goal_overtime');
-    _soundGoalOvertime = widget.db.isEventSoundEnabled('goal_overtime');
-    _notifyAppLimit = widget.db.isEventNotificationEnabled('app_limit');
-    _soundAppLimit = widget.db.isEventSoundEnabled('app_limit');
-    _notifyFocusMode = widget.db.isEventNotificationEnabled('focus_mode');
-    _soundFocusMode = widget.db.isEventSoundEnabled('focus_mode');
-    _notifyFeedback = widget.db.isEventNotificationEnabled('feedback');
+    _notifyGoal50 = widget.api.policy.isEventNotificationEnabled('daily_goal_50');
+    _soundGoal50 = widget.api.policy.isEventSoundEnabled('daily_goal_50');
+    _notifyGoal100 = widget.api.policy.isEventNotificationEnabled('daily_goal_100');
+    _soundGoal100 = widget.api.policy.isEventSoundEnabled('daily_goal_100');
+    _notifyGoalOvertime = widget.api.policy.isEventNotificationEnabled('goal_overtime');
+    _soundGoalOvertime = widget.api.policy.isEventSoundEnabled('goal_overtime');
+    _notifyAppLimit = widget.api.policy.isEventNotificationEnabled('app_limit');
+    _soundAppLimit = widget.api.policy.isEventSoundEnabled('app_limit');
+    _notifyFocusMode = widget.api.policy.isEventNotificationEnabled('focus_mode');
+    _soundFocusMode = widget.api.policy.isEventSoundEnabled('focus_mode');
+    _notifyFeedback = widget.api.policy.isEventNotificationEnabled('feedback');
 
     // Feedback requests published by the maintainer.
-    _feedbackService = FeedbackService(db: widget.db);
+    _feedbackService = FeedbackService(policy: widget.api.policy);
     _feedbackPromptId = _feedbackService.storedPromptId;
     _feedbackLastCheck = _feedbackService.lastCheckTime;
 
     // Tab 2: Limits & Pomodoro
-    _pomodoroLoopEnabled = widget.db.isPomodoroLoopEnabled();
-    _focusStrictAutoclose = widget.db.isFocusStrictAutoclose();
+    _pomodoroLoopEnabled = widget.api.policy.isPomodoroLoopEnabled();
+    _focusStrictAutoclose = widget.api.policy.isFocusStrictAutoclose();
 
     // Tab 4: Updates & Crash Reports
-    _updateChecker = UpdateChecker(db: widget.db);
+    _updateChecker = UpdateChecker(policy: widget.api.policy);
     _checkUpdatesEnabled = _updateChecker.checkUpdatesEnabled;
     _includeBeta = _updateChecker.includeBeta;
     _checkFrequency = _updateChecker.checkFrequency;
     final crashReporter = CrashReporter();
+    _crashReporterConfigured = crashReporter.isConfigured;
     _crashCount = crashReporter.getCrashCount();
     _crashReportingEnabled = crashReporter.isReportingEnabled();
 
@@ -136,9 +140,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _refreshDataStats() {
     setState(() => _dataLoading = true);
     try {
-      _dataFileBytes = widget.db.databaseFileSize();
-      _dataSessionCount = widget.db.sessionCount();
-      final range = widget.db.sessionDateRange();
+      _dataFileBytes = widget.api.maintenance.databaseFileSize();
+      _dataSessionCount = widget.api.maintenance.sessionCount();
+      final range = widget.api.usage.sessionDateRange();
       _dataOldest =
           range == null ? null : DateTime.fromMillisecondsSinceEpoch(range[0]);
       _dataNewest =
@@ -152,6 +156,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() => _dataLoading = false);
   }
 
+  /// Confirm and perform the removal of the background daemon.
+  ///
+  /// The dialog spells out exactly what goes: the service, the login entry,
+  /// the application files (for a user install) and — only when the user
+  /// ticks the box — the tracking history.
+  Future<void> _confirmRemoveDaemon(DaemonService daemonService) async {
+    var deleteData = false;
+    final dataSize = await daemonService.dataSizeLabel();
+    if (!mounted) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.lg)),
+          title: const Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: Colors.orange),
+              SizedBox(width: 10),
+              Expanded(child: Text('Remove the background daemon?')),
+            ],
+          ),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'This will stop the daemon, disable its systemd user '
+                  'service and remove it from the login sequence '
+                  '(${daemonService.installKind}). The ScreenGuard UI and '
+                  'shipped binaries stay intact so you can reinstall the '
+                  'daemon from here anytime.',
+                  style: const TextStyle(fontSize: 13, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: deleteData,
+                  onChanged: (val) =>
+                      setDialogState(() => deleteData = val ?? false),
+                  title: Text(
+                    'Also delete my tracking history ($dataSize)',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  subtitle: const Text(
+                    'Sessions, app usage and focus history are removed for '
+                    'good. Leave this off to keep your data.',
+                    style: TextStyle(fontSize: 11.5, height: 1.3),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final removed = await daemonService.removeDaemon(deleteData: deleteData);
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Removed: $removed. ScreenGuard UI remains installed.'),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
   Future<void> _pickCustomAudio() async {
     final path = await SoundService.pickAudioFile();
     if (path != null && mounted) {
@@ -159,8 +251,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _customSoundPath = path;
         _soundTheme = 'custom';
       });
-      widget.db.setCustomSoundPath(path);
-      widget.db.setSoundTheme('custom');
+      widget.api.policy.setCustomSoundPath(path);
+      widget.api.policy.setSoundTheme('custom');
     }
   }
 
@@ -449,7 +541,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: _notificationsEnabled,
           onChanged: (val) {
             setState(() => _notificationsEnabled = val);
-            widget.db.setNotificationsGloballyEnabled(val);
+            widget.api.policy.setNotificationsGloballyEnabled(val);
           },
         ),
         const Divider(height: 1),
@@ -460,7 +552,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: _soundEnabled,
           onChanged: (val) {
             setState(() => _soundEnabled = val);
-            widget.db.setSoundGloballyEnabled(val);
+            widget.api.policy.setSoundGloballyEnabled(val);
           },
         ),
       ],
@@ -509,7 +601,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: (val) {
               if (val == null || !_soundEnabled) return;
               setState(() => _soundTheme = val);
-              widget.db.setSoundTheme(val);
+              widget.api.policy.setSoundTheme(val);
             },
             child: Column(
               children: [
@@ -604,11 +696,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           soundVal: _soundGoal50,
           onNotifyChanged: (val) {
             setState(() => _notifyGoal50 = val);
-            widget.db.setEventNotificationEnabled('daily_goal_50', val);
+            widget.api.policy.setEventNotificationEnabled('daily_goal_50', val);
           },
           onSoundChanged: (val) {
             setState(() => _soundGoal50 = val);
-            widget.db.setEventSoundEnabled('daily_goal_50', val);
+            widget.api.policy.setEventSoundEnabled('daily_goal_50', val);
           },
         ),
         const Divider(height: 24),
@@ -620,11 +712,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           soundVal: _soundGoal100,
           onNotifyChanged: (val) {
             setState(() => _notifyGoal100 = val);
-            widget.db.setEventNotificationEnabled('daily_goal_100', val);
+            widget.api.policy.setEventNotificationEnabled('daily_goal_100', val);
           },
           onSoundChanged: (val) {
             setState(() => _soundGoal100 = val);
-            widget.db.setEventSoundEnabled('daily_goal_100', val);
+            widget.api.policy.setEventSoundEnabled('daily_goal_100', val);
           },
         ),
         const Divider(height: 24),
@@ -636,11 +728,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           soundVal: _soundGoalOvertime,
           onNotifyChanged: (val) {
             setState(() => _notifyGoalOvertime = val);
-            widget.db.setEventNotificationEnabled('goal_overtime', val);
+            widget.api.policy.setEventNotificationEnabled('goal_overtime', val);
           },
           onSoundChanged: (val) {
             setState(() => _soundGoalOvertime = val);
-            widget.db.setEventSoundEnabled('goal_overtime', val);
+            widget.api.policy.setEventSoundEnabled('goal_overtime', val);
           },
         ),
         const Divider(height: 24),
@@ -652,11 +744,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           soundVal: _soundAppLimit,
           onNotifyChanged: (val) {
             setState(() => _notifyAppLimit = val);
-            widget.db.setEventNotificationEnabled('app_limit', val);
+            widget.api.policy.setEventNotificationEnabled('app_limit', val);
           },
           onSoundChanged: (val) {
             setState(() => _soundAppLimit = val);
-            widget.db.setEventSoundEnabled('app_limit', val);
+            widget.api.policy.setEventSoundEnabled('app_limit', val);
           },
         ),
         const Divider(height: 24),
@@ -668,11 +760,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           soundVal: _soundFocusMode,
           onNotifyChanged: (val) {
             setState(() => _notifyFocusMode = val);
-            widget.db.setEventNotificationEnabled('focus_mode', val);
+            widget.api.policy.setEventNotificationEnabled('focus_mode', val);
           },
           onSoundChanged: (val) {
             setState(() => _soundFocusMode = val);
-            widget.db.setEventSoundEnabled('focus_mode', val);
+            widget.api.policy.setEventSoundEnabled('focus_mode', val);
           },
         ),
       ],
@@ -728,7 +820,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: _notifyFeedback,
           onChanged: (val) {
             setState(() => _notifyFeedback = val);
-            widget.db.setEventNotificationEnabled('feedback', val);
+            widget.api.policy.setEventNotificationEnabled('feedback', val);
           },
         ),
         const Divider(height: 1),
@@ -951,7 +1043,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: enabled,
           onChanged: (val) {
             setState(() => _pomodoroLoopEnabled = val);
-            widget.db.setPomodoroLoopEnabled(val);
+            widget.api.policy.setPomodoroLoopEnabled(val);
           },
           contentPadding: EdgeInsets.zero,
         ),
@@ -1038,7 +1130,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: _focusStrictAutoclose,
           onChanged: (val) {
             setState(() => _focusStrictAutoclose = val);
-            widget.db.setFocusStrictAutoclose(val);
+            widget.api.policy.setFocusStrictAutoclose(val);
           },
           contentPadding: EdgeInsets.zero,
         ),
@@ -1124,8 +1216,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     const SizedBox(width: 5),
                                     Text(
                                       daemonService.isRunning
-                                          ? 'RUNNING'
-                                          : 'STOPPED',
+                                          ? 'RUNNING (${DVersion.label})'
+                                          : daemonService.hasIncompatibleRunningDaemon
+                                              ? 'INCOMPATIBLE'
+                                              : daemonService.isInstalled
+                                                  ? 'STOPPED'
+                                                  : 'NOT INSTALLED',
                                       style: TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.bold,
@@ -1140,8 +1236,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(height: 6),
                           Text(
                             daemonService.isRunning
-                                ? 'The background daemon is actively tracking your screen time and enforcing focus mode & app limits.'
-                                : 'The background daemon is inactive. Screen time tracking, daily limits, and focus mode blocking are currently paused.',
+                                ? 'The background daemon (${DVersion.label}) is actively tracking your screen time and enforcing focus mode & app limits.'
+                                : daemonService.hasIncompatibleRunningDaemon
+                                    ? 'An older or incompatible background daemon is running. ScreenGuard requires daemon ${DVersion.label} — stop the old daemon before installing or starting.'
+                                    : !daemonService.hasCompatibleBinaries
+                                        ? 'Compatible background daemon binaries (${DVersion.label}) were not found alongside the UI. Reinstall the matching bundle or package.'
+                                        : !daemonService.isServiceInstalled
+                                            ? 'The background daemon service is not installed. Click Install Daemon below to set it up and start tracking.'
+                                            : 'The background daemon is inactive. Screen time tracking, daily limits, and focus mode blocking are currently paused.',
                             style: TextStyle(
                               fontSize: 12.5,
                               color: Theme.of(context)
@@ -1199,33 +1301,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         label: const Text('Restart Daemon'),
                       ),
                     ] else ...[
-                      // Start button
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Theme.of(context).colorScheme.primary,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                      if (daemonService.hasIncompatibleRunningDaemon)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.error,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
+                          onPressed: () =>
+                              daemonService.stopIncompatibleDaemon(),
+                          icon: const Icon(Icons.stop_circle_outlined, size: 20),
+                          label: const Text('Stop Old Daemon'),
                         ),
-                        onPressed: () => daemonService.startDaemon(enableAutostart: false),
-                        icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                        label: const Text('Start Daemon (For Now)'),
-                      ),
-                      // Start and enable autostart
-                      FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                      if (!daemonService.hasCompatibleBinaries)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.error,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
+                          onPressed: () =>
+                              showDaemonInstallDialog(context, daemonService),
+                          icon: const Icon(
+                              Icons.download_for_offline_outlined, size: 20),
+                          label: const Text('How to Install'),
+                        )
+                      else if (!daemonService.isServiceInstalled)
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.primary,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () => daemonService.installDaemon(),
+                          icon: const Icon(
+                              Icons.download_for_offline_outlined, size: 20),
+                          label: const Text('Install Daemon'),
+                        )
+                      else if (!daemonService.hasIncompatibleRunningDaemon) ...[
+                        // Start button
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Theme.of(context).colorScheme.primary,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () =>
+                              daemonService.startDaemon(enableAutostart: false),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                          label: const Text('Start Daemon (For Now)'),
                         ),
-                        onPressed: () => daemonService.startDaemon(enableAutostart: true),
-                        icon: const Icon(Icons.all_inclusive_rounded, size: 20),
-                        label: const Text('Start & Enable Autostart'),
-                      ),
+                        // Start and enable autostart
+                        FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () =>
+                              daemonService.startDaemon(enableAutostart: true),
+                          icon: const Icon(Icons.all_inclusive_rounded, size: 20),
+                          label: const Text('Start & Enable Autostart'),
+                        ),
+                      ],
                     ],
                   ],
                 ),
+
+                // ── Advanced: remove the background daemon ────────────────
+                if (daemonService.isServiceInstalled) ...[
+                  const Divider(height: 28),
+                  _sectionHeader('Advanced'),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: palette.danger.withValues(alpha: 0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(Icons.delete_forever_outlined,
+                          color: palette.danger, size: 20),
+                    ),
+                    title: const Text(
+                      'Remove ScreenGuard background daemon',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      'Stops the daemon and removes its systemd service and '
+                      'login autostart entry. The ScreenGuard UI and shipped '
+                      'binaries stay intact so you can reinstall the daemon '
+                      'from here anytime.',
+                      style: TextStyle(fontSize: 12, height: 1.35),
+                    ),
+                    trailing: TextButton(
+                      onPressed: daemonService.isLoading
+                          ? null
+                          : () => _confirmRemoveDaemon(daemonService),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Theme.of(context).colorScheme.error,
+                      ),
+                      child: const Text('Remove'),
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 16),
@@ -1258,7 +1450,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12),
                   ),
                   value: daemonService.isAutostartEnabled,
-                  onChanged: daemonService.isLoading
+                  onChanged: (!daemonService.isInstalled ||
+                          daemonService.isLoading)
                       ? null
                       : (val) => daemonService.setAutostart(val),
                 ),
@@ -1267,20 +1460,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.restore_outlined),
                   title: const Text(
-                    'Reset First-Run Setup Preference',
+                    'Show the first-run setup again',
                     style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
                   ),
                   subtitle: const Text(
-                    'Show the setup prompt dialog next time ScreenGuard opens without an active daemon.',
+                    'Re-open the screen where you choose background tracking and diagnostics. Useful if you want to change either decision.',
                     style: TextStyle(fontSize: 11.5),
                   ),
                   trailing: OutlinedButton(
                     onPressed: () {
-                      widget.db.setSetting('daemon_initial_choice', '');
+                      widget.api.policy.setSetting('first_run_complete', '');
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Initial setup preference reset.'),
-                          duration: Duration(seconds: 2),
+                          content: Text(
+                              'First-run setup will be shown the next time ScreenGuard opens.'),
+                          duration: Duration(seconds: 3),
                         ),
                       );
                     },
@@ -1303,16 +1497,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Send Anonymous Diagnostics',
                     style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                   ),
-                  subtitle: const Text(
-                    'Transmit crash traces and a once-daily active-install ping to the developer via Sentry. Strictly anonymous — no screen-time data, app names, window titles, URLs, or account details are ever collected.',
-                    style: TextStyle(fontSize: 12),
+                  subtitle: Text(
+                    _crashReporterConfigured
+                        ? 'Transmit crash traces and a once-daily active-install ping to the developer via Sentry. Strictly anonymous — no screen-time data, app names, window titles, URLs, or account details are ever collected.'
+                        : 'This build was compiled without a diagnostics endpoint, so nothing is transmitted regardless of this switch.',
+                    style: const TextStyle(fontSize: 12),
                   ),
                   value: _crashReportingEnabled,
-                  onChanged: (val) {
-                    setState(() => _crashReportingEnabled = val);
-                    final reporter = CrashReporter();
-                    reporter.setReportingEnabled(val);
-                  },
+                  onChanged: _crashReporterConfigured
+                      ? (val) {
+                          setState(() => _crashReportingEnabled = val);
+                          final reporter = CrashReporter();
+                          reporter.setReportingEnabled(val);
+                        }
+                      : null,
                 ),
                 const Divider(height: 16),
                 Row(
@@ -2031,7 +2229,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _dataBusy = true);
     int n = 0;
     try {
-      n = widget.db.deleteSessionsInRange(range.start, range.end);
+      n = widget.api.maintenance.deleteSessionsInRange(range.start, range.end);
     } catch (e) {
       _snack('Delete failed: $e', error: true);
     }
@@ -2058,7 +2256,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _dataBusy = true);
     int n = 0;
     try {
-      n = widget.db.deleteSessionsOnDates(sorted);
+      n = widget.api.maintenance.deleteSessionsOnDates(sorted);
     } catch (e) {
       _snack('Delete failed: $e', error: true);
     }
@@ -2084,7 +2282,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _dataBusy = true);
     int n = 0;
     try {
-      n = widget.db.clearAllUsageData();
+      n = widget.api.maintenance.clearAllUsageData();
     } catch (e) {
       _snack('Delete failed: $e', error: true);
     }
@@ -2128,8 +2326,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     subtitle: Text(
                       _dataOldest == null
-                          ? 'No history recorded yet.\n${widget.db.path}'
-                          : '${_fmtDay(_dataOldest!)} → ${_fmtDay(_dataNewest!)}\n${widget.db.path}',
+                          ? 'No history recorded yet.\n${widget.api.maintenance.databaseFilePath()}'
+                          : '${_fmtDay(_dataOldest!)} → ${_fmtDay(_dataNewest!)}\n${widget.api.maintenance.databaseFilePath()}',
                       style: const TextStyle(fontSize: 12),
                     ),
                     trailing: IconButton(

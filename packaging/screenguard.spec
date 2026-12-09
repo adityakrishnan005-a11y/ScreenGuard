@@ -1,121 +1,282 @@
+# Fedora / Copr RPM spec for ScreenGuard.
+#
+# BUILD MODEL
+# -----------
+# The package is built from the upstream source tarball produced by
+# tools/build-source-tarball.sh.  It contains:
+#
+#   * the complete application source tree (lib/, src/, bin/, test/, …), so
+#     every line that ends up in the binary can be audited, and
+#   * a prebuilt/ directory with the two artifacts that need an SDK no
+#     distribution ships: the Flutter GUI bundle and the Dart tracker daemon
+#     (dart compile exe).
+#
+# Everything that only needs a C compiler is compiled *here*, with the
+# distro's toolchain: the digiwelld supervisor, the session, usage, policy
+# and store workers, the process killer, the desktop notifier and the
+# Cinnamon helper.
+#
+# PRIVACY
+# -------
+# The daemon is *not* enabled by this package.
+#
+#   * Both systemd user units are installed, but %%systemd_user_post runs
+#     `systemctl --global preset` on them, and the preset file
+#     (50-screenguard.preset) says "disable" — so the units stay off.
+#   * No XDG autostart entry is shipped: the daemon must never start
+#     without the user saying so.
+#   * The first-run screen in the GUI asks the user whether background
+#     tracking may be installed; only that answer enables digiwelld.service.
+#
+# The Sentry DSN is not part of the package either.  The prebuilt binaries
+# were compiled without --dart-define=SCREENGUARD_SENTRY_KEY, so this build
+# has nowhere to send diagnostics and the toggle in the UI says so.
+
 Name:           screenguard
-Version:        1.1.2
+Version:        1.2.0~beta1
 Release:        1%{?dist}
-Summary:        Digital Wellbeing for Linux - Screen Time Tracking, Daily App Limits & Focus Mode
+Summary:        Digital Wellbeing for Linux: screen time, daily limits and focus mode
 License:        GPL-3.0-or-later
 URL:            https://github.com/adityakrishnan005-a11y/ScreenGuard
+Source0:        screenguard-%{version}-source.tar.gz
+BuildArch:      x86_64
 
-# Pre-built release bundle (Flutter + Dart daemon binary + resources)
-Source0:        https://github.com/adityakrishnan005-a11y/ScreenGuard/releases/download/v%{version}/screenguard-%{version}-x86_64.tar.gz
-
-# Supporting files, pinned to the release tag
-Source1:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/linux/screenguard.service
-Source2:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/linux/screenguard.desktop
-Source3:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/linux/screenguard-autostart.desktop
-Source4:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/linux/resources/icon.png
-Source5:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/bin/active_window_helper.py
-Source6:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/tools/enable_fedora_a11y.sh
-Source7:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/extension/metadata.json
-Source8:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/extension/extension.js
-Source9:        https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/linux/50-screenguard.preset
-Source10:       https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/tools/migrate.sh
-Source11:       https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/LICENSE
-Source12:       https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/README.md
-Source13:       https://raw.githubusercontent.com/adityakrishnan005-a11y/ScreenGuard/v%{version}/packaging/org.screenguard.ScreenGuard.appdata.xml
-
-ExclusiveArch:  x86_64
-
+# The native helpers are compiled from src/ in %%build.
+BuildRequires:  gcc
+BuildRequires:  glib2-devel
+BuildRequires:  pkgconf-pkg-config
+BuildRequires:  sqlite-devel
+# %%systemd_user_post / %%systemd_user_preun and the user-unit directories.
 BuildRequires:  systemd-rpm-macros
+# desktop-file-validate, run in %%check.
+BuildRequires:  desktop-file-utils
+# strip and file, used to remove the symbol tables from the binaries.
+BuildRequires:  binutils
+BuildRequires:  file
+
+# The GTK runtime the Flutter bundle links against.
+Requires:       gtk3
+# The SQLite library the policy/usage/store workers link against.
+Requires:       sqlite-libs
+# The X11 helpers used to read and close windows on X11 desktops.
 Requires:       xdotool
 Requires:       xprop
-Requires:       python3
+# The accessibility bus and the python AT-SPI bindings the Wayland helper
+# uses to read the focused window.
+Requires:       at-spi2-core
 Requires:       python3-pyatspi
-Requires:       gtk3
-Requires:       sqlite-libs
+# The migration script runs under bash.
+Requires:       bash
 
-# Flutter bundles its own shared libs - disable stripping and provides checks
+# The prebuilt Flutter runtime carries its own shared libraries and has no
+# separate debug information, so there is no debuginfo package to split off.
 %global debug_package %{nil}
-%global __os_install_post %{nil}
 
 %description
-ScreenGuard is an open-source, privacy-first Digital Wellbeing application for Linux.
-It provides per-app daily screen time limits with lockout screens, an interactive
-weekly dashboard with 30-day history, and a Focus Mode / Pomodoro timer with
-automatic distraction app blocking. Data is stored 100%% locally in SQLite.
-Supports GNOME Wayland (via D-Bus Shell Extension) and all X11 desktops (EWMH).
+ScreenGuard is an open-source, privacy-first Digital Wellbeing application
+for Linux.  It provides per-app daily screen time limits with lockout
+screens, an interactive weekly dashboard with 30-day history, and a Focus
+Mode / Pomodoro timer with automatic distraction app blocking.
+
+All usage data stays on the machine in a local SQLite database.  Tracking in
+the background is opt-in: the daemon is installed but disabled, and only
+starts when the user allows it on the first-run screen.
+
+Supports GNOME and KDE on Wayland (D-Bus Shell extension) and all X11
+desktops (EWMH).
 
 %prep
-mkdir -p bundle
-tar -xzf %{SOURCE0} -C bundle
+%setup -q -n %{name}-%{version}
 
 %build
-# Nothing to build - binary release
+# ── The native helpers, built with the distro's compiler ─────────────────────
+# -fPIE -pie: position independent executables, the hardening the distro
+# expects (rpmlint: position-independent-executable-suggested).
+mkdir -p build-native
+cd build-native
+
+%{__cc} -fPIE -pie -O2 -Wall -Wextra -o digiwelld                  ../src/digiwelld.c
+%{__cc} -fPIE -pie -O2 -Wall -Wextra -std=c99 -o digiwelld-session  ../src/session.c
+%{__cc} -fPIE -pie -O2 -Wall -Wextra -std=c99 -o digiwelld-usage    ../src/usage.c  -lsqlite3
+%{__cc} -fPIE -pie -O2 -Wall -Wextra -std=c99 -o digiwelld-policy   ../src/policy.c -lsqlite3
+%{__cc} -fPIE -pie -O2 -Wall -Wextra -std=c99 -o digiwelld-store    ../src/store.c  -lsqlite3
+%{__cc} -fPIE -pie -O2 -Wall -Wextra -std=c99 -o screenguard-killer ../src/killer.c
+%{__cc} -fPIE -pie -O2 -Wall -Wextra $(pkg-config --cflags --libs gio-2.0) \
+    -o screenguard-notify ../src/notify.c
+%{__cc} -fPIE -pie -O2 -Wall -Wextra $(pkg-config --cflags --libs gio-2.0) \
+    -o cinnamon_focus ../bin/cinnamon_focus.c
+
+cd ..
+test -x build-native/digiwelld
+test -x build-native/digiwelld-session
+test -x build-native/digiwelld-usage
+test -x build-native/digiwelld-policy
+test -x build-native/digiwelld-store
+test -x build-native/screenguard-killer
+test -x build-native/screenguard-notify
+test -x build-native/cinnamon_focus
 
 %install
-# Main application bundle -> /opt/screenguard
-install -d %{buildroot}/opt/screenguard
-cp -a bundle/. %{buildroot}/opt/screenguard/
+# ── The application ──────────────────────────────────────────────────────────
+# The Flutter GUI and the Dart tracker daemon come from the source tarball's
+# prebuilt/ directory; everything else was compiled in %%build.
+install -d %{buildroot}%{_libexecdir}/screenguard
+cp -a prebuilt/. %{buildroot}%{_libexecdir}/screenguard/
+install -m 0755 build-native/digiwelld            %{buildroot}%{_libexecdir}/screenguard/digiwelld
+install -m 0755 build-native/digiwelld-session    %{buildroot}%{_libexecdir}/screenguard/digiwelld-session
+install -m 0755 build-native/digiwelld-usage      %{buildroot}%{_libexecdir}/screenguard/digiwelld-usage
+install -m 0755 build-native/digiwelld-policy     %{buildroot}%{_libexecdir}/screenguard/digiwelld-policy
+install -m 0755 build-native/digiwelld-store      %{buildroot}%{_libexecdir}/screenguard/digiwelld-store
+install -m 0755 build-native/screenguard-killer   %{buildroot}%{_libexecdir}/screenguard/screenguard-killer
+install -m 0755 build-native/screenguard-notify   %{buildroot}%{_libexecdir}/screenguard/screenguard-notify
+install -m 0755 build-native/cinnamon_focus       %{buildroot}%{_libexecdir}/screenguard/cinnamon_focus
 
-# Symlinks in PATH
-install -d %{buildroot}%{_bindir}
-for bin in screenguard screenguard-daemon screenguard-watchdog screenguard-notify screenguard-killer; do
-  ln -sf /opt/screenguard/$bin %{buildroot}%{_bindir}/$bin
+# ── The file modes and the symbol tables ─────────────────────────────────────
+# Shared libraries have to be executable (rpmlint: shared-library-not-
+# executable); the Flutter bundle ships them 0644.
+chmod 0755 %{buildroot}%{_libexecdir}/screenguard/lib/*.so
+
+# Strip the binaries that still carry a symbol table.  The shared libraries
+# are left alone: the Flutter engine must keep its own layout, and rpm's
+# brp-strip skips shared objects for the same reason.
+for f in screenguard screenguard-daemon digiwelld digiwelld-session \
+         digiwelld-usage digiwelld-policy digiwelld-store \
+         screenguard-killer screenguard-notify cinnamon_focus; do
+    bin=%{buildroot}%{_libexecdir}/screenguard/$f
+    if file -b "$bin" | grep -q 'ELF.*not stripped'; then
+        strip --strip-unneeded "$bin"
+    fi
 done
 
-# App icon
-install -Dm644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/screenguard.png
+# ── The command line entry points ────────────────────────────────────────────
+# Relative symlinks, so the package stays relocatable and rpm does not warn
+# about absolute links in /usr/bin.
+install -d %{buildroot}%{_bindir}
+_prefix='%{_prefix}'
+_libexec='%{_libexecdir}'
+_rel_libexec="${_libexec#"$_prefix"/}"
+for bin in screenguard screenguard-daemon digiwelld digiwelld-session \
+           digiwelld-usage digiwelld-policy digiwelld-store \
+           screenguard-killer screenguard-notify cinnamon_focus; do
+    ln -s "../$_rel_libexec/screenguard/$bin" %{buildroot}%{_bindir}/$bin
+done
 
-# systemd user service and preset
-install -Dm644 %{SOURCE1} %{buildroot}%{_userunitdir}/screenguard.service
-install -Dm644 %{SOURCE9} %{buildroot}%{_userpresetdir}/50-screenguard.preset
+# ── The systemd user units and their preset ──────────────────────────────────
+# Both units are installed, but the preset keeps them disabled: background
+# tracking only starts when the user opts in on the first-run screen.
+install -Dpm 0644 linux/digiwelld.service  %{buildroot}%{_userunitdir}/digiwelld.service
+install -Dpm 0644 linux/screenguard.service %{buildroot}%{_userunitdir}/screenguard.service
+install -Dpm 0644 linux/50-screenguard.preset %{buildroot}%{_userpresetdir}/50-screenguard.preset
 
-# Desktop launcher and autostart
-install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/applications/screenguard.desktop
-install -Dm644 %{SOURCE3} %{buildroot}%{_sysconfdir}/xdg/autostart/screenguard-autostart.desktop
+# ── The desktop integration ──────────────────────────────────────────────────
+install -Dpm 0644 linux/screenguard.desktop %{buildroot}%{_datadir}/applications/screenguard.desktop
+install -Dpm 0644 packaging/org.screenguard.ScreenGuard.appdata.xml \
+    %{buildroot}%{_datadir}/metainfo/org.screenguard.ScreenGuard.appdata.xml
+install -Dpm 0644 assets/icons/256x256/screenguard.png \
+    %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/screenguard.png
+install -Dpm 0644 assets/icons/scalable/screenguard.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/screenguard.svg
 
-# AppStream metadata (software centers / GNOME Software / Discover)
-install -Dm644 %{SOURCE13} %{buildroot}%{_datadir}/metainfo/org.screenguard.ScreenGuard.appdata.xml
-
-# Helper scripts
-install -Dm755 %{SOURCE5} %{buildroot}%{_datadir}/screenguard/active_window_helper.py
-install -Dm755 %{SOURCE6} %{buildroot}%{_datadir}/screenguard/enable_fedora_a11y.sh
-install -Dm755 %{SOURCE10} %{buildroot}%{_datadir}/screenguard/migrate.sh
-
-# GNOME Shell extension
+# ── The GNOME Shell extension ────────────────────────────────────────────────
 install -d %{buildroot}%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app
-install -Dm644 %{SOURCE7} %{buildroot}%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app/metadata.json
-install -Dm755 %{SOURCE8} %{buildroot}%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app/extension.js
+install -pm 0644 extension/metadata.json \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app/metadata.json
+install -pm 0644 extension/extension.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app/extension.js
 
-# License and documentation
-install -Dm644 %{SOURCE11} LICENSE
-install -Dm644 %{SOURCE12} README.md
+# ── The helper scripts ───────────────────────────────────────────────────────
+# The AT-SPI helper is started as `python3 <file>`, never as an executable,
+# so it is installed non-executable.
+install -Dpm 0644 bin/active_window_helper.py %{buildroot}%{_datadir}/screenguard/active_window_helper.py
+install -Dpm 0755 tools/migrate.sh              %{buildroot}%{_datadir}/screenguard/migrate.sh
+
+# The helper is not executable, so it must not carry an interpreter line
+# either — that is what rpm would read to add a hard python dependency, and
+# what rpmlint expects to find in an executable script.
+sed -i '1s|^#!.*|# Run with: python3 active_window_helper.py|' \
+    %{buildroot}%{_datadir}/screenguard/active_window_helper.py
+
+# The migration script is started by absolute path, so it must not go
+# through /usr/bin/env (rpmlint: env-script-interpreter).
+sed -i '1s|^#!/usr/bin/env bash$|#!/bin/bash|' %{buildroot}%{_datadir}/screenguard/migrate.sh
+
+# ── The license and the documentation ────────────────────────────────────────
+install -Dpm 0644 LICENSE %{buildroot}%{_defaultdocdir}/%{name}/LICENSE
+install -Dpm 0644 README.md %{buildroot}%{_defaultdocdir}/%{name}/README.md
+
+%check
+# The desktop entry must be valid — a broken one means the application does
+# not show up in the menu.
+desktop-file-validate %{buildroot}%{_datadir}/applications/screenguard.desktop
+
+# Every helper the GUI and the systemd units invoke has to exist and be
+# executable.
+for f in screenguard screenguard-daemon digiwelld digiwelld-session \
+         digiwelld-usage digiwelld-policy digiwelld-store \
+         screenguard-killer screenguard-notify cinnamon_focus; do
+    test -x %{buildroot}%{_libexecdir}/screenguard/$f
+done
 
 %files
-%license LICENSE
-%doc README.md
-/opt/screenguard/
+%license %{_defaultdocdir}/%{name}/LICENSE
+%doc %{_defaultdocdir}/%{name}/README.md
+%{_libexecdir}/screenguard/
 %{_bindir}/screenguard
 %{_bindir}/screenguard-daemon
-%{_bindir}/screenguard-watchdog
-%{_bindir}/screenguard-notify
+%{_bindir}/digiwelld
+%{_bindir}/digiwelld-session
+%{_bindir}/digiwelld-usage
+%{_bindir}/digiwelld-policy
+%{_bindir}/digiwelld-store
 %{_bindir}/screenguard-killer
+%{_bindir}/screenguard-notify
+%{_bindir}/cinnamon_focus
+%{_userunitdir}/digiwelld.service
 %{_userunitdir}/screenguard.service
 %{_userpresetdir}/50-screenguard.preset
 %{_datadir}/applications/screenguard.desktop
 %{_datadir}/metainfo/org.screenguard.ScreenGuard.appdata.xml
-%{_sysconfdir}/xdg/autostart/screenguard-autostart.desktop
 %{_datadir}/icons/hicolor/256x256/apps/screenguard.png
-%{_datadir}/screenguard/
-%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app/
+%{_datadir}/icons/hicolor/scalable/apps/screenguard.svg
+%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app/metadata.json
+%{_datadir}/gnome-shell/extensions/screenguard@screenguard.app/extension.js
+%{_datadir}/screenguard/active_window_helper.py
+%{_datadir}/screenguard/migrate.sh
 
 %post
-%systemd_user_post screenguard.service
-/usr/share/screenguard/enable_fedora_a11y.sh || :
+# Reload the user manager and apply the preset, which keeps both units
+# disabled.  Nothing is started here: background tracking is opt-in.
+%systemd_user_post digiwelld.service screenguard.service
+# Reconcile any shadowing user-level install, so the packaged copy is the
+# only one that runs.
+if [ -x %{_datadir}/screenguard/migrate.sh ]; then
+    %{_datadir}/screenguard/migrate.sh adopt-package >/dev/null 2>&1 || :
+fi
 
 %preun
-%systemd_user_preun screenguard.service
+%systemd_user_preun digiwelld.service screenguard.service
 
 %changelog
+* Sun Nov 29 2026 Aditya Krishnan <aditya.krishnan005@gmail.com> - 1.2.0~beta1-1
+- Build from the upstream source tarball instead of a prebuilt bundle.
+- Compile the digiwelld supervisor, the session/usage/policy/store workers,
+  the killer, the notifier and the Cinnamon helper in %%build.
+- Install into /usr/libexec/screenguard with symlinks in /usr/bin.
+- Do not enable the daemon on install: both user units ship disabled and
+  the preset says so; the first-run screen asks the user.
+- Drop the deleted screenguard-broker.service and screenguard-watchdog.
+- Drop the XDG autostart entry and the enable_fedora_a11y.sh post-install
+  hook; %%post now only reloads systemd and reconciles shadowed installs.
+- Real dependencies (gtk3, sqlite-libs, at-spi2-core, python3-pyatspi,
+  xdotool, xprop, bash).
+- Build the native helpers as position independent executables and strip
+  them, so the package carries no symbol tables.
+- Install the bundled shared libraries with the executable bit, as the
+  distro expects.
+- The AT-SPI helper is installed without an interpreter line: it is always
+  started as `python3 <file>`.
+- extension.js is installed 0644, like every other data file.
+- The package carries no Sentry key, so it transmits nothing.
 * Sun Oct 25 2026 Aditya Krishnan <aditya.krishnan005@gmail.com> - 0.1.1-2
 - Fix in-app update download path corruption ($tmpDir Directory.toString())
 - Fix update checker version identity using AppVersion.current

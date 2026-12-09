@@ -53,3 +53,6 @@ TODO.md
 PLAN.md
 docs/package_repos.md
 docs/reddit_launch.md
+
+# Build-time diagnostics credentials (never in the repo)
+tools/sentry.env

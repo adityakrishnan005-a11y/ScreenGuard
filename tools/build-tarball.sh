@@ -27,20 +27,63 @@ OUT="$REPO_ROOT/dist/screenguard-${VERSION}-x86_64.tar.gz"
 need() { command -v "$1" >/dev/null 2>&1 || { echo "ERROR: missing required tool: $1" >&2; exit 1; }; }
 need flutter; need dart; need tar
 
+CC_BIN="cc"; command -v cc >/dev/null 2>&1 || CC_BIN="gcc"
+
+# The Sentry key and endpoint are build-time defines, never source. A build
+# without them transmits nothing.
+# shellcheck disable=SC1091
+. "$REPO_ROOT/tools/telemetry-build.sh"
+sg_load_telemetry_config "$REPO_ROOT"
+
 echo "[tarball] building Flutter release bundle..."
-(cd "$REPO_ROOT" && flutter build linux --release)
+(cd "$REPO_ROOT" && flutter build linux --release "${SG_DART_DEFINES[@]}")
 
 echo "[tarball] compiling background daemon..."
 dart compile exe "$REPO_ROOT/bin/daemon.dart" -o "$BUNDLE/screenguard-daemon"
 
-echo "[tarball] compiling C watchdog supervisor..."
-if command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; then
-  CC_BIN="cc"; command -v cc >/dev/null 2>&1 || CC_BIN="gcc"
-  $CC_BIN -O2 -Wall -o "$BUNDLE/screenguard-watchdog" "$REPO_ROOT/src/watchdog.c" \
-    && echo "[tarball] watchdog compiled ($(du -h "$BUNDLE/screenguard-watchdog" | cut -f1))" \
-    || echo "[tarball] WARNING: watchdog build failed — continuing without it"
+echo "[tarball] compiling digiwelld (front door + supervisor)..."
+if command -v "$CC_BIN" >/dev/null 2>&1; then
+  $CC_BIN -O2 -Wall -Wextra -o "$BUNDLE/digiwelld" "$REPO_ROOT/src/digiwelld.c" \
+    && echo "[tarball] digiwelld compiled ($(du -h "$BUNDLE/digiwelld" | cut -f1))" \
+    || echo "[tarball] WARNING: digiwelld build failed — continuing without it"
 else
-  echo "[tarball] WARNING: no C compiler — skipping watchdog (install gcc or clang)"
+  echo "[tarball] WARNING: no C compiler — skipping digiwelld (install gcc or clang)"
+fi
+
+echo "[tarball] compiling digiwelld session worker..."
+if command -v "$CC_BIN" >/dev/null 2>&1; then
+  $CC_BIN -O2 -Wall -Wextra -std=c99 -o "$BUNDLE/digiwelld-session" "$REPO_ROOT/src/session.c" \
+    && echo "[tarball] session worker compiled ($(du -h "$BUNDLE/digiwelld-session" | cut -f1))" \
+    || echo "[tarball] WARNING: session worker build failed — continuing without it"
+else
+  echo "[tarball] WARNING: no C compiler — skipping digiwelld-session (install gcc or clang)"
+fi
+
+echo "[tarball] compiling digiwelld usage worker..."
+if command -v "$CC_BIN" >/dev/null 2>&1; then
+  $CC_BIN -O2 -Wall -Wextra -std=c99 -o "$BUNDLE/digiwelld-usage" "$REPO_ROOT/src/usage.c" -lsqlite3 \
+    && echo "[tarball] usage worker compiled ($(du -h "$BUNDLE/digiwelld-usage" | cut -f1))" \
+    || echo "[tarball] WARNING: usage worker build failed — continuing without it"
+else
+  echo "[tarball] WARNING: no C compiler — skipping digiwelld-usage (install gcc or clang)"
+fi
+
+echo "[tarball] compiling digiwelld policy worker..."
+if command -v "$CC_BIN" >/dev/null 2>&1; then
+  $CC_BIN -O2 -Wall -Wextra -std=c99 -o "$BUNDLE/digiwelld-policy" "$REPO_ROOT/src/policy.c" -lsqlite3 \
+    && echo "[tarball] policy worker compiled ($(du -h "$BUNDLE/digiwelld-policy" | cut -f1))" \
+    || echo "[tarball] WARNING: policy worker build failed — continuing without it"
+else
+  echo "[tarball] WARNING: no C compiler — skipping digiwelld-policy (install gcc or clang)"
+fi
+
+echo "[tarball] compiling digiwelld store worker..."
+if command -v "$CC_BIN" >/dev/null 2>&1; then
+  $CC_BIN -O2 -Wall -Wextra -std=c99 -o "$BUNDLE/digiwelld-store" "$REPO_ROOT/src/store.c" -lsqlite3 \
+    && echo "[tarball] store worker compiled ($(du -h "$BUNDLE/digiwelld-store" | cut -f1))" \
+    || echo "[tarball] WARNING: store worker build failed — continuing without it"
+else
+  echo "[tarball] WARNING: no C compiler — skipping digiwelld-store (install gcc or clang)"
 fi
 
 echo "[tarball] compiling C notification helper..."
@@ -48,6 +91,15 @@ if pkg-config --exists gio-2.0 2>/dev/null; then
   $CC_BIN -O2 -Wall -Wextra $(pkg-config --cflags --libs gio-2.0) -o "$BUNDLE/screenguard-notify" "$REPO_ROOT/src/notify.c" \
     && echo "[tarball] notification helper compiled ($(du -h "$BUNDLE/screenguard-notify" | cut -f1))" \
     || echo "[tarball] WARNING: notification helper build failed"
+fi
+
+echo "[tarball] compiling Cinnamon focus helper..."
+if pkg-config --exists gio-2.0 2>/dev/null; then
+  $CC_BIN -O2 -Wall -Wextra $(pkg-config --cflags --libs gio-2.0) -o "$BUNDLE/cinnamon_focus" "$REPO_ROOT/bin/cinnamon_focus.c" \
+    && echo "[tarball] cinnamon focus helper compiled ($(du -h "$BUNDLE/cinnamon_focus" | cut -f1))" \
+    || echo "[tarball] WARNING: cinnamon focus helper build failed"
+else
+  echo "[tarball] WARNING: no gio-2.0 — skipping cinnamon focus helper"
 fi
 
 echo "[tarball] compiling C process killer..."

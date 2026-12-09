@@ -4,18 +4,25 @@ import 'package:screenguard/screens/dashboard.dart';
 import 'package:screenguard/screens/focus_screen.dart';
 import 'package:screenguard/screens/reports_screen.dart';
 import 'package:screenguard/screens/settings_screen.dart';
+import 'package:screenguard/screens/wrap_report_screen.dart';
 import 'package:screenguard/services/daemon_service.dart';
-import 'package:screenguard/services/db.dart';
+import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/services/feedback_service.dart';
 import 'package:screenguard/services/update_checker.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/ui/adaptive.dart';
-import 'package:screenguard/widgets/daemon_prompt_dialog.dart';
 import 'package:screenguard/widgets/daemon_status_banner.dart';
 import 'package:screenguard/widgets/feedback_dialog.dart';
 
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  const MainShell({
+    super.key,
+    this.initialTab = 0,
+    this.initialWrapCycle,
+  });
+
+  final int initialTab;
+  final int? initialWrapCycle;
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -52,25 +59,30 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
-    final db = Provider.of<DatabaseService>(context, listen: false);
+    _currentIndex = widget.initialTab.clamp(0, _destinations.length - 1);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
     _pages = [
       const DashboardScreen(),
       FocusScreen(key: _focusKey),
       const ReportsScreen(),
-      SettingsScreen(db: db, embedded: true),
+      SettingsScreen(api: api, embedded: true),
     ];
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final wrapCycle = widget.initialWrapCycle;
+      if (wrapCycle != null && mounted) {
+        _goToTab(2);
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => WrapReportScreen(initialCycle: wrapCycle),
+          ),
+        );
+      }
       final daemonService = Provider.of<DaemonService>(context, listen: false);
-
-      // The daemon setup prompt comes first — two dialogs must never
-      // stack on top of each other.
-      await DaemonPromptDialog.showIfNeeded(context, daemonService, db);
-      if (!mounted) return;
 
       // Post-update banner: if the binary changed since the last run (any
       // install medium — rpm/deb/tarball/manual), announce it once.
-      final updatedTo = UpdateChecker.updateNoticeOnStartup(db);
+      final updatedTo = UpdateChecker.updateNoticeOnStartup(api.policy);
       if (updatedTo != null) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -83,10 +95,10 @@ class _MainShellState extends State<MainShell> {
       // Feedback request from the maintainer, if one is waiting.
       if (!daemonService.isRunning) {
         // No daemon to look it up for us — fetch it here (once a day).
-        await FeedbackService(db: db).checkIfDue();
+        await FeedbackService(policy: api.policy).checkIfDue();
         if (!mounted) return;
       }
-      await FeedbackDialog.showIfNeeded(context, db);
+      await FeedbackDialog.showIfNeeded(context, api.policy);
     });
   }
 

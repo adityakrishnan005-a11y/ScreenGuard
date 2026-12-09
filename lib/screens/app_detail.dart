@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:screenguard/services/app_icon.dart';
-import 'package:screenguard/services/db.dart';
+import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/ui/adaptive.dart';
 import 'package:screenguard/widgets/app_section.dart';
@@ -37,19 +37,19 @@ class _AppDetailScreenState extends State<AppDetailScreen> {
   }
 
   void _load() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
     setState(() {
-      _history = db.appHistory(widget.app, days: 7);
-      _todayMs = db.getAppTodayMs(widget.app);
+      _history = api.usage.appHistory(widget.app, days: 7);
+      _todayMs = api.usage.getAppTodayMs(widget.app);
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final db = Provider.of<DatabaseService>(context);
+    final api = Provider.of<ScreenGuardApi>(context);
     final theme = Theme.of(context);
     final palette = AppPalette.of(context);
-    final limitData = db.getAppLimit(widget.app);
+    final limitData = api.policy.getAppLimit(widget.app);
     final limitMs = (limitData?['limit_ms'] as int?) ?? 0;
     final extMs = (limitData?['temp_extension_ms'] as int?) ?? 0;
     final hasLimit = limitMs > 0 && (limitData?['enabled'] as int? ?? 1) == 1;
@@ -274,7 +274,11 @@ class _AppAvatar extends StatelessWidget {
     if (path == null) {
       image = fallback;
     } else if (AppIconService.isSvg(path)) {
-      image = SvgPicture.file(File(path), fit: BoxFit.contain);
+      image = SvgPicture.file(
+        File(path),
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => fallback,
+      );
     } else {
       image = Image.file(
         File(path),

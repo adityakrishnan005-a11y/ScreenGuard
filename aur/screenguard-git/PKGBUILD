@@ -35,8 +35,10 @@ package() {
   ln -s /opt/screenguard/screenguard-daemon "$pkgdir/usr/bin/screenguard-daemon"
 
   install -Dm644 linux/screenguard.service "$pkgdir/usr/lib/systemd/user/screenguard.service"
+  install -Dm644 linux/50-screenguard.preset "$pkgdir/usr/lib/systemd/user-preset/50-screenguard.preset"
   install -Dm644 linux/screenguard.desktop "$pkgdir/usr/share/applications/screenguard.desktop"
-  install -Dm644 linux/screenguard-autostart.desktop "$pkgdir/etc/xdg/autostart/screenguard-autostart.desktop"
+  # No XDG autostart entry: background tracking is opt-in and starts only
+  # when the user allows it on the application's first-run screen.
   install -Dm644 packaging/org.screenguard.ScreenGuard.appdata.xml "$pkgdir/usr/share/metainfo/org.screenguard.ScreenGuard.appdata.xml"
 
   # GNOME Shell extension

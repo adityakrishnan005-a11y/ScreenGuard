@@ -1,7 +1,7 @@
 name: screenguard
 description: ScreenGuard — Digital Wellbeing for Linux (Screen time tracking, daily app limits & focus mode).
 publish_to: 'none'
-version: 1.2.0-beta.1+9
+version: 1.2.0-beta.2+2
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -10,6 +10,8 @@ dependencies:
   flutter:
     sdk: flutter
   sqlite3: ^2.4.0
+  # Direct use: blocking AF_UNIX client for the native broker socket.
+  ffi: ^2.1.0
   fl_chart: ^0.66.0
   provider: ^6.1.0
   flutter_svg: ^2.3.0

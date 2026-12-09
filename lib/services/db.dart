@@ -27,9 +27,37 @@ void _ensureSqliteLoaded() {
   }
 }
 
+/// Out-of-process writer for the session/event stream.
+///
+/// `digiwelld-store` owns the SQLite write lock once it is configured. The
+/// daemon keeps a read-write handle for reads and recovery, but every
+/// mutation goes through this sink so two processes can never interleave a
+/// close with an open. Without a sink (older install, GUI fallback, tests)
+/// DatabaseService writes locally exactly as before.
+abstract class StorageWriteSink {
+  void recordEvent(String kind, {int? at, String? app, String? detail});
+
+  int openSession({
+    required String app,
+    String? appName,
+    String? title,
+    int? pid,
+    required int startedAt,
+    required bool idle,
+  });
+
+  void closeSession(int id, int endedAt);
+
+  int closeOrphanedSessions({int maxDurationMs = 10000, int? preserveId});
+}
+
 class DatabaseService {
   late final Database db;
   late final String path;
+
+  /// When set, the mutating methods below delegate here instead of touching
+  /// SQLite directly. The daemon installs it from SCREENGUARD_STORE_SOCKET.
+  StorageWriteSink? writeSink;
 
   String _resolvePath() {
     final home = Platform.environment['HOME'];
@@ -123,32 +151,164 @@ class DatabaseService {
       );
     ''');
     try {
-      db.execute('ALTER TABLE active_focus_state ADD COLUMN is_paused INTEGER DEFAULT 0;');
+      db.execute(
+          'ALTER TABLE active_focus_state ADD COLUMN is_paused INTEGER DEFAULT 0;');
     } catch (_) {}
     try {
-      db.execute('ALTER TABLE active_focus_state ADD COLUMN remaining_seconds INTEGER DEFAULT 0;');
+      db.execute(
+          'ALTER TABLE active_focus_state ADD COLUMN remaining_seconds INTEGER DEFAULT 0;');
     } catch (_) {}
     try {
-      db.execute('ALTER TABLE active_focus_state ADD COLUMN current_cycle INTEGER DEFAULT 1;');
+      db.execute(
+          'ALTER TABLE active_focus_state ADD COLUMN current_cycle INTEGER DEFAULT 1;');
     } catch (_) {}
     try {
-      db.execute('ALTER TABLE active_focus_state ADD COLUMN total_cycles INTEGER DEFAULT 1;');
+      db.execute(
+          'ALTER TABLE active_focus_state ADD COLUMN total_cycles INTEGER DEFAULT 1;');
     } catch (_) {}
     try {
-      db.execute('ALTER TABLE active_focus_state ADD COLUMN is_break INTEGER DEFAULT 0;');
+      db.execute(
+          'ALTER TABLE active_focus_state ADD COLUMN is_break INTEGER DEFAULT 0;');
     } catch (_) {}
     try {
-      db.execute('ALTER TABLE active_focus_state ADD COLUMN break_duration_minutes INTEGER DEFAULT 5;');
+      db.execute(
+          'ALTER TABLE active_focus_state ADD COLUMN break_duration_minutes INTEGER DEFAULT 5;');
     } catch (_) {}
     try {
-      db.execute('ALTER TABLE active_focus_state ADD COLUMN profile_id INTEGER;');
+      db.execute(
+          'ALTER TABLE active_focus_state ADD COLUMN profile_id INTEGER;');
     } catch (_) {}
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        app TEXT,
+        detail TEXT
+      );
+    ''');
     db.execute(
         'CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);');
+    db.execute('CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);');
+    db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_events_kind_at ON events(kind, at);');
     db.execute('CREATE INDEX IF NOT EXISTS idx_sessions_app ON sessions(app);');
     _migrateFocusProfiles();
     _migrateCorruptedAppNames();
     _purgeDesktopShellSessions();
+    _pruneEvents(keepDays: eventRetentionDays);
+    _ensureInstallAnchor();
+  }
+
+  void _ensureInstallAnchor() {
+    try {
+      final existing = db.select(
+        "SELECT value FROM settings WHERE key = 'installed_at_ms';",
+      );
+      if (existing.isNotEmpty && existing.first['value'] != null) return;
+      var anchor = DateTime.now().millisecondsSinceEpoch;
+      final minRows = db.select(
+        'SELECT MIN(started_at) AS m FROM sessions WHERE started_at > 0;',
+      );
+      final earliest = minRows.first['m'] as int?;
+      if (earliest != null && earliest > 0 && earliest < anchor) {
+        anchor = earliest;
+      }
+      db.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('installed_at_ms', ?);",
+        [anchor.toString()],
+      );
+    } catch (_) {}
+  }
+
+  /// Install anchor timestamp (`installed_at_ms`) matching C `getInstallMs`.
+  int getInstallMs() {
+    final existing = db.select(
+      "SELECT value FROM settings WHERE key = 'installed_at_ms';",
+    );
+    if (existing.isNotEmpty && existing.first['value'] != null) {
+      final parsed = int.tryParse(existing.first['value'].toString());
+      if (parsed != null && parsed > 0) return parsed;
+    }
+    final minRows = db.select(
+      'SELECT MIN(started_at) AS m FROM sessions WHERE started_at > 0;',
+    );
+    final earliest = minRows.first['m'] as int?;
+    if (earliest != null && earliest > 0) return earliest;
+    return DateTime.now().millisecondsSinceEpoch;
+  }
+
+  /// Event kinds. Events are the *transition* stream (what changed and when),
+  /// not the aggregate usage facts in `sessions`. Keeping them separate means
+  /// "how long did I use Firefox today" stays a cheap SUM, while "when did the
+  /// screen lock / the day roll over / the daemon restart" becomes answerable.
+  static const String evSessionOpen = 'session.open';
+  static const String evSessionClose = 'session.close';
+  static const String evIdleEnter = 'idle.enter';
+  static const String evIdleLeave = 'idle.leave';
+  static const String evDayRollover = 'day.rollover';
+  static const String evDaemonStart = 'daemon.start';
+  static const String evDaemonStop = 'daemon.stop';
+  static const String evLock = 'lock';
+  static const String evUnlock = 'unlock';
+  static const String evSuspend = 'suspend';
+  static const String evResume = 'resume';
+
+  /// Events older than this are dropped on startup. The stream is diagnostic
+  /// and backfill material, not the source of truth for totals.
+  static const int eventRetentionDays = 90;
+
+  /// Upper bound for a daily-totals window. Keeps the response bounded on
+  /// both the broker and the fallback path.
+  static const int maxDailyTotalsDays = 366;
+
+  /// Append one transition. Best-effort by design: losing an event must never
+  /// break tracking or a policy write.
+  void recordEvent(String kind, {int? at, String? app, String? detail}) {
+    final sink = writeSink;
+    if (sink != null) {
+      sink.recordEvent(kind, at: at, app: app, detail: detail);
+      return;
+    }
+    try {
+      db.execute(
+        'INSERT INTO events (at, kind, app, detail) VALUES (?,?,?,?)',
+        [at ?? DateTime.now().millisecondsSinceEpoch, kind, app, detail],
+      );
+    } catch (_) {}
+  }
+
+  /// Most recent events, newest first. Read-only.
+  List<Map<String, dynamic>> recentEvents({int limit = 200}) {
+    final bounded = limit <= 0 ? 1 : (limit > 2000 ? 2000 : limit);
+    return db.select('SELECT * FROM events ORDER BY at DESC, id DESC LIMIT ?;',
+        [bounded]).cast<Map<String, dynamic>>();
+  }
+
+  int eventCount() {
+    final rows = db.select('SELECT COUNT(*) AS n FROM events;');
+    return rows.first['n'] as int;
+  }
+
+  /// Every event inside one local calendar day, oldest first.
+  List<Map<String, dynamic>> eventsForDay(DateTime day) {
+    final start = dayStartMs(day);
+    final end = nextDayStartMs(day);
+    return db.select(
+        'SELECT * FROM events WHERE at >= ? AND at < ? ORDER BY at, id;',
+        [start, end]).cast<Map<String, dynamic>>();
+  }
+
+  int _pruneEvents({int keepDays = eventRetentionDays}) {
+    try {
+      final cutoff = DateTime.now()
+          .subtract(Duration(days: keepDays))
+          .millisecondsSinceEpoch;
+      db.execute('DELETE FROM events WHERE at < ?;', [cutoff]);
+      return db.updatedRows;
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// One-time cleanup for history recorded before desktop-shell windows
@@ -165,11 +325,16 @@ class DatabaseService {
 
   void _migrateCorruptedAppNames() {
     try {
-      db.execute("UPDATE sessions SET app_name = 'Firefox' WHERE (app = 'org.mozilla.firefox' OR app = 'firefox') AND (app_name LIKE 'Open the Profile Manager%' OR app_name LIKE 'Open a New %' OR app_name IS NULL);");
-      db.execute("UPDATE sessions SET app_name = 'Chromium' WHERE (app = 'chromium-browser' OR app = 'chromium') AND (app_name LIKE 'Open a New %' OR app_name IS NULL);");
-      db.execute("UPDATE sessions SET app_name = 'Files' WHERE app LIKE '%nautilus%' AND (app_name = 'New Window' OR app_name IS NULL);");
-      db.execute("UPDATE sessions SET app_name = 'Terminal' WHERE app LIKE '%ptyxis%' AND (app_name = 'Preferences' OR app_name LIKE 'New %' OR app_name IS NULL);");
-      db.execute("UPDATE sessions SET app_name = 'Text Editor' WHERE app LIKE '%texteditor%' AND (app_name = 'New Window' OR app_name IS NULL);");
+      db.execute(
+          "UPDATE sessions SET app_name = 'Firefox' WHERE (app = 'org.mozilla.firefox' OR app = 'firefox') AND (app_name LIKE 'Open the Profile Manager%' OR app_name LIKE 'Open a New %' OR app_name IS NULL);");
+      db.execute(
+          "UPDATE sessions SET app_name = 'Chromium' WHERE (app = 'chromium-browser' OR app = 'chromium') AND (app_name LIKE 'Open a New %' OR app_name IS NULL);");
+      db.execute(
+          "UPDATE sessions SET app_name = 'Files' WHERE app LIKE '%nautilus%' AND (app_name = 'New Window' OR app_name IS NULL);");
+      db.execute(
+          "UPDATE sessions SET app_name = 'Terminal' WHERE app LIKE '%ptyxis%' AND (app_name = 'Preferences' OR app_name LIKE 'New %' OR app_name IS NULL);");
+      db.execute(
+          "UPDATE sessions SET app_name = 'Text Editor' WHERE app LIKE '%texteditor%' AND (app_name = 'New Window' OR app_name IS NULL);");
     } catch (_) {}
   }
 
@@ -181,22 +346,64 @@ class DatabaseService {
     required int startedAt,
     required bool idle,
   }) {
+    final sink = writeSink;
+    if (sink != null) {
+      return sink.openSession(
+        app: app,
+        appName: appName,
+        title: title,
+        pid: pid,
+        startedAt: startedAt,
+        idle: idle,
+      );
+    }
     db.execute(
       'INSERT INTO sessions (app, app_name, title, pid, started_at, idle) VALUES (?,?,?,?,?,?)',
       [app, appName, title, pid, startedAt, idle ? 1 : 0],
     );
-    return db.lastInsertRowId;
+    final id = db.lastInsertRowId;
+    recordEvent(evSessionOpen,
+        at: startedAt, app: app, detail: 'id=$id idle=${idle ? 1 : 0}');
+    return id;
   }
 
+  /// One session row, or null when [id] no longer exists. The session-memory
+  /// recovery path uses this to verify that the row it remembers is still open
+  /// before adopting it.
+  Map<String, dynamic>? getSession(int id) {
+    final rows = db.select('SELECT * FROM sessions WHERE id = ?;', [id]);
+    if (rows.isEmpty) return null;
+    return Map<String, dynamic>.from(rows.first);
+  }
+
+  /// Close an open session exactly once.
+  ///
+  /// Two recovery paths can legitimately race here: the tracker's own
+  /// slow-restart handler and the C session worker's startup decision. Both
+  /// may report the same id, so the `ended_at IS NULL` guard makes a repeated
+  /// close a no-op instead of moving the end time forward.
   void closeSession(int id, int endedAt) {
-    final rows = db.select('SELECT started_at FROM sessions WHERE id = ?', [id]);
+    final sink = writeSink;
+    if (sink != null) {
+      sink.closeSession(id, endedAt);
+      return;
+    }
+    final rows = db.select(
+        'SELECT started_at, app FROM sessions '
+        'WHERE id = ? AND ended_at IS NULL;',
+        [id]);
     if (rows.isEmpty) return;
     final started = rows.first['started_at'] as int;
+    final app = rows.first['app'] as String?;
     final duration = endedAt > started ? endedAt - started : 0;
     db.execute(
-      'UPDATE sessions SET ended_at = ?, duration_ms = ? WHERE id = ?',
+      'UPDATE sessions SET ended_at = ?, duration_ms = ? '
+      'WHERE id = ? AND ended_at IS NULL;',
       [endedAt, duration, id],
     );
+    if (db.updatedRows == 0) return;
+    recordEvent(evSessionClose,
+        at: endedAt, app: app, detail: 'id=$id durationMs=$duration');
   }
 
   /// Desktop shell components whose windows represent the wallpaper/panel,
@@ -232,7 +439,8 @@ class DatabaseService {
   int yesterdayTotalMs() {
     final now = DateTime.now();
     final todayStart = DateTime(now.year, now.month, now.day);
-    final yesterdayStart = todayStart.subtract(const Duration(days: 1)).millisecondsSinceEpoch;
+    final yesterdayStart =
+        todayStart.subtract(const Duration(days: 1)).millisecondsSinceEpoch;
     final yesterdayEnd = todayStart.millisecondsSinceEpoch - 1;
 
     final rows = db.select(
@@ -243,12 +451,10 @@ class DatabaseService {
   }
 
   List<Map<String, dynamic>> appHistory(String app, {int days = 7}) {
-    return db
-        .select(
-          "SELECT date(started_at/1000,'unixepoch','localtime') AS d, SUM(duration_ms) AS t FROM sessions WHERE idle=0 AND app = ? AND started_at >= strftime('%s','now',?,'start of day')*1000 GROUP BY d ORDER BY d;",
-          [app, '-${days - 1} day'],
-        )
-        .cast<Map<String, dynamic>>();
+    return db.select(
+      "SELECT date(started_at/1000,'unixepoch','localtime') AS d, SUM(duration_ms) AS t FROM sessions WHERE idle=0 AND app = ? AND started_at >= strftime('%s','now',?,'start of day')*1000 GROUP BY d ORDER BY d;",
+      [app, '-${days - 1} day'],
+    ).cast<Map<String, dynamic>>();
   }
 
   int recentUnknownSessions({int minutes = 10}) {
@@ -272,6 +478,53 @@ class DatabaseService {
       [nowMs, ...appList, start],
     );
     return rows.first['t'] as int;
+  }
+
+  /// When the app was last in the foreground, in ms, or null if it has never
+  /// been seen. `idle` sessions do not count: standby is about not being used,
+  /// and an idle session is the absence of use.
+  int? lastAppActivityMs(String app, {List<String>? aliases}) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final appList = (aliases != null && aliases.isNotEmpty)
+        ? (aliases.contains(app) ? aliases : [app, ...aliases])
+        : [app];
+    final placeholders = List.filled(appList.length, '?').join(',');
+    final rows = db.select(
+      "SELECT MAX(CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END) AS last "
+      "FROM sessions WHERE idle=0 AND app IN ($placeholders);",
+      [nowMs, ...appList],
+    );
+    return rows.first['last'] as int?;
+  }
+
+  /// Android's `isAppInactive`: true when the app has not been in the
+  /// foreground for [inactiveAfterMs]. This is derived from session gaps, not
+  /// from whether a process is alive — a background download keeps a process
+  /// running but is still inactive from the user's point of view.
+  bool isAppInactive(
+    String app, {
+    List<String>? aliases,
+    int inactiveAfterMs = 12 * 60 * 60 * 1000,
+  }) {
+    final last = lastAppActivityMs(app, aliases: aliases);
+    if (last == null) return true;
+    return DateTime.now().millisecondsSinceEpoch - last >= inactiveAfterMs;
+  }
+
+  /// Every tracked app whose last foreground use is older than
+  /// [inactiveAfterMs], computed in one query.
+  List<String> inactiveApps({int inactiveAfterMs = 12 * 60 * 60 * 1000}) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cutoff = nowMs - inactiveAfterMs;
+    return db
+        .select(
+          "SELECT app, MAX(CASE WHEN ended_at IS NULL THEN ? ELSE ended_at END) AS last "
+          "FROM sessions WHERE $_excludedAppsFilter GROUP BY app "
+          "HAVING last < ? ORDER BY last;",
+          [nowMs, cutoff],
+        )
+        .map((row) => row['app'] as String)
+        .toList();
   }
 
   Map<String, dynamic>? getAppLimit(String app, {List<String>? aliases}) {
@@ -316,7 +569,8 @@ class DatabaseService {
   }
 
   void toggleDistractingApp(String app) {
-    final exists = db.select('SELECT app FROM distracting_apps WHERE app = ?', [app]);
+    final exists =
+        db.select('SELECT app FROM distracting_apps WHERE app = ?', [app]);
     if (exists.isNotEmpty) {
       db.execute('DELETE FROM distracting_apps WHERE app = ?', [app]);
     } else {
@@ -498,6 +752,12 @@ class DatabaseService {
     int? profileId,
   }) {
     final profile = profileId != null ? getFocusProfile(profileId) : null;
+    if (profileId != null && profile == null) {
+      // Syncing an unknown profile would empty the runtime blocklist and
+      // leave the session blocking nothing.
+      throw ArgumentError.value(
+          profileId, 'profileId', 'no such focus profile');
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     final endTime = now + (durationMinutes * 60 * 1000);
     final remainingSec = durationMinutes * 60;
@@ -529,7 +789,8 @@ class DatabaseService {
   void pauseFocusSession() {
     final state = getActiveFocusState();
     if (state == null || (state['is_paused'] as int? ?? 0) == 1) return;
-    final endTime = state['end_time_ms'] as int;
+    final endTime = state['end_time_ms'] as int?;
+    if (endTime == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final remainingSec = ((endTime - now) / 1000).ceil().clamp(0, 999999);
     db.execute(
@@ -547,7 +808,8 @@ class DatabaseService {
     final fallbackMins = isBreak
         ? (state['break_duration_minutes'] as int? ?? 5)
         : (state['duration_minutes'] as int? ?? 25);
-    final remainingSec = (state['remaining_seconds'] as int?) ?? (fallbackMins * 60);
+    final remainingSec =
+        (state['remaining_seconds'] as int?) ?? (fallbackMins * 60);
     final now = DateTime.now().millisecondsSinceEpoch;
     final newEndTime = now + (remainingSec * 1000);
     db.execute(
@@ -564,7 +826,10 @@ class DatabaseService {
     if (isPaused) {
       return state;
     }
-    final endTime = state['end_time_ms'] as int;
+    final endTime = state['end_time_ms'] as int?;
+    // NULL on a legacy row: hand the state back untouched and let callers
+    // fall back to remaining_seconds instead of crashing on the cast.
+    if (endTime == null) return state;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now >= endTime) {
       final isBreak = (state['is_break'] as int? ?? 0) == 1;
@@ -589,7 +854,8 @@ class DatabaseService {
               'UPDATE active_focus_state SET is_break = 1, end_time_ms = ?, remaining_seconds = ? WHERE id = 1;',
               [breakEndMs, breakSec],
             );
-            final updated = db.select('SELECT * FROM active_focus_state WHERE id = 1');
+            final updated =
+                db.select('SELECT * FROM active_focus_state WHERE id = 1');
             return updated.first.cast<String, dynamic>();
           } else {
             // No break duration configured: transition directly to next Focus cycle
@@ -604,7 +870,8 @@ class DatabaseService {
               'INSERT INTO focus_sessions (started_at, duration_minutes, completed) VALUES (?, ?, 0)',
               [now, workDurationMins],
             );
-            final updated = db.select('SELECT * FROM active_focus_state WHERE id = 1');
+            final updated =
+                db.select('SELECT * FROM active_focus_state WHERE id = 1');
             return updated.first.cast<String, dynamic>();
           }
         } else {
@@ -626,7 +893,8 @@ class DatabaseService {
             'INSERT INTO focus_sessions (started_at, duration_minutes, completed) VALUES (?, ?, 0)',
             [now, workDurationMins],
           );
-          final updated = db.select('SELECT * FROM active_focus_state WHERE id = 1');
+          final updated =
+              db.select('SELECT * FROM active_focus_state WHERE id = 1');
           return updated.first.cast<String, dynamic>();
         } else {
           db.execute('DELETE FROM active_focus_state WHERE id = 1');
@@ -640,11 +908,14 @@ class DatabaseService {
   void cancelFocusSession() {
     final now = DateTime.now().millisecondsSinceEpoch;
     db.execute('DELETE FROM active_focus_state WHERE id = 1');
-    db.execute('UPDATE focus_sessions SET ended_at = ?, completed = 0 WHERE ended_at IS NULL', [now]);
+    db.execute(
+        'UPDATE focus_sessions SET ended_at = ?, completed = 0 WHERE ended_at IS NULL',
+        [now]);
   }
 
   Map<String, dynamic>? getLastFocusSession() {
-    final rows = db.select('SELECT * FROM focus_sessions ORDER BY id DESC LIMIT 1');
+    final rows =
+        db.select('SELECT * FROM focus_sessions ORDER BY id DESC LIMIT 1');
     if (rows.isEmpty) return null;
     return rows.first.cast<String, dynamic>();
   }
@@ -668,22 +939,24 @@ class DatabaseService {
   }
 
   List<Map<String, dynamic>> perAppForDate(DateTime date, {int limit = 10}) {
-    final start = DateTime(date.year, date.month, date.day).millisecondsSinceEpoch;
-    final end = DateTime(date.year, date.month, date.day, 23, 59, 59, 999).millisecondsSinceEpoch;
+    final start =
+        DateTime(date.year, date.month, date.day).millisecondsSinceEpoch;
+    final end = DateTime(date.year, date.month, date.day, 23, 59, 59, 999)
+        .millisecondsSinceEpoch;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final effectiveEnd = end < nowMs ? end : nowMs;
 
-    return db
-        .select(
-          "SELECT app, app_name, SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END) AS t FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ? GROUP BY app ORDER BY t DESC LIMIT ?;",
-          [effectiveEnd, start, end, limit],
-        )
-        .cast<Map<String, dynamic>>();
+    return db.select(
+      "SELECT app, app_name, SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END) AS t FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ? GROUP BY app ORDER BY t DESC LIMIT ?;",
+      [effectiveEnd, start, end, limit],
+    ).cast<Map<String, dynamic>>();
   }
 
   int getIdleTimeForDate(DateTime date) {
-    final start = DateTime(date.year, date.month, date.day).millisecondsSinceEpoch;
-    final end = DateTime(date.year, date.month, date.day, 23, 59, 59, 999).millisecondsSinceEpoch;
+    final start =
+        DateTime(date.year, date.month, date.day).millisecondsSinceEpoch;
+    final end = DateTime(date.year, date.month, date.day, 23, 59, 59, 999)
+        .millisecondsSinceEpoch;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final effectiveEnd = end < nowMs ? end : nowMs;
 
@@ -704,7 +977,8 @@ class DatabaseService {
     for (int i = 0; i < 7; i++) {
       final day = startOfWindow.add(Duration(days: i));
       final dayStart = day.millisecondsSinceEpoch;
-      final dayEnd = DateTime(day.year, day.month, day.day, 23, 59, 59, 999).millisecondsSinceEpoch;
+      final dayEnd = DateTime(day.year, day.month, day.day, 23, 59, 59, 999)
+          .millisecondsSinceEpoch;
 
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       final effectiveEnd = dayEnd < nowMs ? dayEnd : nowMs;
@@ -714,7 +988,8 @@ class DatabaseService {
         [effectiveEnd, dayStart, dayEnd],
       );
       final totalMs = rows.first['t'] as int;
-      final dateStr = '${day.year.toString().padLeft(4, '0')}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+      final dateStr =
+          '${day.year.toString().padLeft(4, '0')}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
       result.add({'d': dateStr, 't': totalMs, 'date': day});
     }
     return result;
@@ -723,7 +998,9 @@ class DatabaseService {
   int last30DaysTotalMs() {
     final now = DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
-    final start = DateTime(now.year, now.month, now.day).subtract(const Duration(days: 29)).millisecondsSinceEpoch;
+    final start = DateTime(now.year, now.month, now.day)
+        .subtract(const Duration(days: 29))
+        .millisecondsSinceEpoch;
     final rows = db.select(
       "SELECT COALESCE(SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END), 0) AS t FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ?;",
       [nowMs, start],
@@ -745,17 +1022,34 @@ class DatabaseService {
   }
 
   /// Daily active totals for the last [days] days, oldest first.
-  List<Map<String, dynamic>> dailyTotals({int days = 7}) {
+  ///
+  /// The window is clamped to [1, maxDailyTotalsDays] so the broker and the
+  /// in-process fallback answer the same range for any input.
+  List<Map<String, dynamic>> dailyTotals({
+    int days = 7,
+    DateTime? from,
+    DateTime? to,
+  }) {
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final startDay = today.subtract(Duration(days: days - 1));
     final nowMs = now.millisecondsSinceEpoch;
+    DateTime startDay;
+    if (from != null && to != null) {
+      startDay = DateTime(from.year, from.month, from.day);
+      final endDay = DateTime(to.year, to.month, to.day);
+      final span = endDay.difference(startDay).inDays + 1;
+      days = span.clamp(1, maxDailyTotalsDays);
+    } else {
+      days = days.clamp(1, maxDailyTotalsDays);
+      final today = DateTime(now.year, now.month, now.day);
+      startDay = today.subtract(Duration(days: days - 1));
+    }
     final result = <Map<String, dynamic>>[];
 
     for (var i = 0; i < days; i++) {
       final day = startDay.add(Duration(days: i));
       final dayStart = day.millisecondsSinceEpoch;
-      final dayEnd = DateTime(day.year, day.month, day.day, 23, 59, 59, 999).millisecondsSinceEpoch;
+      final dayEnd = DateTime(day.year, day.month, day.day, 23, 59, 59, 999)
+          .millisecondsSinceEpoch;
       final effectiveEnd = dayEnd < nowMs ? dayEnd : nowMs;
 
       final rows = db.select(
@@ -799,9 +1093,438 @@ class DatabaseService {
     return rows.first['t'] as int;
   }
 
+  /// Detailed range summary mirroring C `usage detailedReport` for in-process
+  /// / test fallback when no `digiwelld` broker socket is attached.
+  Map<String, dynamic> detailedReport(DateTime from, DateTime to) {
+    final fromDay = DateTime(from.year, from.month, from.day);
+    final toDay = DateTime(to.year, to.month, to.day);
+    final start = fromDay.millisecondsSinceEpoch;
+    final endRaw = DateTime(to.year, to.month, to.day, 23, 59, 59, 999)
+        .millisecondsSinceEpoch;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final effectiveEnd = endRaw < nowMs ? endRaw : nowMs;
+
+    final spanDays = (toDay.difference(fromDay).inDays + 1).clamp(1, 3660);
+    final prevStart = fromDay.subtract(Duration(days: spanDays)).millisecondsSinceEpoch;
+    final prevEnd = start - 1;
+
+    int sumActive(int a, int b) {
+      if (b < a) return 0;
+      final r = db.select(
+        "SELECT COALESCE(SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END), 0) AS t FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ?;",
+        [b, a, b],
+      );
+      return (r.first['t'] as int?) ?? 0;
+    }
+
+    final totalMs = sumActive(start, effectiveEnd);
+    final previousTotalMs = sumActive(prevStart, prevEnd);
+
+    final idleRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            'SELECT COALESCE(SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END), 0) AS t FROM sessions WHERE idle=1 AND started_at >= ? AND started_at <= ?;',
+            [effectiveEnd, start, effectiveEnd],
+          );
+    final idleMs = idleRows.isEmpty ? 0 : ((idleRows.first['t'] as int?) ?? 0);
+
+    final focusRows = db.select(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(duration_minutes), 0) AS mins FROM focus_sessions WHERE completed = 1 AND started_at >= ? AND started_at <= ?;',
+      [start, endRaw],
+    );
+    final focusSessions = (focusRows.first['cnt'] as int?) ?? 0;
+    final focusMinutes = (focusRows.first['mins'] as int?) ?? 0;
+
+    final switchRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            "SELECT COUNT(*) AS cnt FROM events WHERE kind = 'session.open' AND at >= ? AND at <= ?;",
+            [start, effectiveEnd],
+          );
+    final appSwitches =
+        switchRows.isEmpty ? 0 : ((switchRows.first['cnt'] as int?) ?? 0);
+
+    final unlockRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            "SELECT COUNT(*) AS cnt FROM events WHERE kind IN ('unlock', 'resume') AND at >= ? AND at <= ?;",
+            [start, effectiveEnd],
+          );
+    final unlockCount =
+        unlockRows.isEmpty ? 0 : ((unlockRows.first['cnt'] as int?) ?? 0);
+
+    final desktopMap = _loadDesktopCategoryMap();
+    final apps = <Map<String, dynamic>>[];
+    final catMap = <String, _CatAccum>{};
+
+    int morningMs = 0;
+    int afternoonMs = 0;
+    int eveningMs = 0;
+    int nightMs = 0;
+    if (effectiveEnd >= start) {
+      final sessRows = db.select(
+        "SELECT app, started_at, ended_at, duration_ms FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ?;",
+        [start, effectiveEnd],
+      );
+      for (final row in sessRows) {
+        final appId = (row['app'] as String?) ?? '';
+        final sAt = (row['started_at'] as int?) ?? 0;
+        final eAt = row['ended_at'] as int?;
+        final dur = eAt == null
+            ? (effectiveEnd - sAt).clamp(0, 1 << 50)
+            : ((row['duration_ms'] as int?) ?? 0);
+        if (dur <= 0) continue;
+        final mid = DateTime.fromMillisecondsSinceEpoch(sAt + dur ~/ 2);
+        final h = mid.hour;
+        final cat = _classifyAppCategory(appId, desktopMap);
+        final acc = catMap.putIfAbsent(cat, () => _CatAccum(cat));
+        if (h >= 6 && h < 12) {
+          morningMs += dur;
+          acc.morningMs += dur;
+        } else if (h >= 12 && h < 18) {
+          afternoonMs += dur;
+          acc.afternoonMs += dur;
+        } else if (h >= 18 && h < 23) {
+          eveningMs += dur;
+          acc.eveningMs += dur;
+        } else {
+          nightMs += dur;
+          acc.nightMs += dur;
+        }
+      }
+    }
+
+    final appRows = effectiveEnd < start
+        ? const <Map<String, Object?>>[]
+        : db.select(
+            "SELECT app, COALESCE(MAX(NULLIF(app_name, '')), app) AS app_name, SUM(CASE WHEN ended_at IS NULL THEN MAX(0, ? - started_at) ELSE duration_ms END) AS t FROM sessions WHERE idle=0 AND $_excludedAppsFilter AND started_at >= ? AND started_at <= ? GROUP BY app ORDER BY t DESC;",
+            [effectiveEnd, start, effectiveEnd],
+          );
+
+    for (final row in appRows) {
+      final appId = (row['app'] as String?) ?? '';
+      final appName = (row['app_name'] as String?) ?? appId;
+      final t = (row['t'] as int?) ?? 0;
+      if (t <= 0) continue;
+      final cat = _classifyAppCategory(appId, desktopMap);
+
+      if (apps.length < 20) {
+        apps.add({
+          'app': appId,
+          'app_name': appName,
+          't': t,
+          'category': cat,
+        });
+      }
+
+      final acc = catMap.putIfAbsent(cat, () => _CatAccum(cat));
+      acc.totalMs += t;
+      acc.appCount++;
+      if (acc.topApps.length < 3) {
+        acc.topApps.add({'app': appId, 'app_name': appName, 't': t});
+      }
+    }
+
+    final categories = catMap.values.toList()
+      ..sort((a, b) => b.totalMs.compareTo(a.totalMs));
+
+    return {
+      'totalMs': totalMs,
+      'previousTotalMs': previousTotalMs,
+      'idleMs': idleMs,
+      'focusSessions': focusSessions,
+      'focusMinutes': focusMinutes,
+      'appSwitches': appSwitches,
+      'unlockCount': unlockCount,
+      'timeOfDay': {
+        'morningMs': morningMs,
+        'afternoonMs': afternoonMs,
+        'eveningMs': eveningMs,
+        'nightMs': nightMs,
+      },
+      'apps': apps,
+      'categories': categories
+          .map((c) => {
+                'category': c.category,
+                't': c.totalMs,
+                'appCount': c.appCount,
+                'timeOfDay': {
+                  'morningMs': c.morningMs,
+                  'afternoonMs': c.afternoonMs,
+                  'eveningMs': c.eveningMs,
+                  'nightMs': c.nightMs,
+                },
+                'topApps': c.topApps,
+              })
+          .toList(),
+    };
+  }
+
+  static Map<String, String>? _desktopCatCache;
+  static DateTime? _desktopCatLoadedAt;
+
+  static Map<String, String> _loadDesktopCategoryMap() {
+    final now = DateTime.now();
+    if (_desktopCatCache != null &&
+        _desktopCatLoadedAt != null &&
+        now.difference(_desktopCatLoadedAt!).inMinutes < 5) {
+      return _desktopCatCache!;
+    }
+    final map = <String, String>{};
+    final home = Platform.environment['HOME'];
+    final dirs = <String>[
+      if (home != null && home.isNotEmpty) '$home/.local/share/applications',
+      if (home != null && home.isNotEmpty)
+        '$home/.local/share/flatpak/exports/share/applications',
+      '/usr/share/applications',
+      '/var/lib/flatpak/exports/share/applications',
+    ];
+    for (final dirPath in dirs) {
+      final dir = Directory(dirPath);
+      if (!dir.existsSync()) continue;
+      List<FileSystemEntity> entries;
+      try {
+        entries = dir.listSync(followLinks: true);
+      } catch (_) {
+        continue;
+      }
+      for (final ent in entries) {
+        if (!ent.path.endsWith('.desktop')) continue;
+        try {
+          final lines = File(ent.path).readAsLinesSync();
+          var inMain = false;
+          var cats = '';
+          var wmClass = '';
+          var skip = false;
+          for (final raw in lines) {
+            final s = raw.trim();
+            if (s.isEmpty || s.startsWith('#')) continue;
+            if (s.startsWith('[')) {
+              inMain = s == '[Desktop Entry]';
+              continue;
+            }
+            if (!inMain) continue;
+            if (s.startsWith('Categories=')) {
+              cats = s.substring(11);
+            } else if (s.startsWith('StartupWMClass=')) {
+              wmClass = s.substring(15).toLowerCase();
+            } else if (s == 'NoDisplay=true' || s == 'Hidden=true') {
+              skip = true;
+            }
+          }
+          if (skip || cats.isEmpty) continue;
+          final resolved = _categoryFromXdg(cats);
+          if (resolved == null) continue;
+          final fileName = ent.uri.pathSegments.last.toLowerCase();
+          final base = fileName.endsWith('.desktop')
+              ? fileName.substring(0, fileName.length - 8)
+              : fileName;
+          map.putIfAbsent(base, () => resolved);
+          if (wmClass.isNotEmpty) {
+            map.putIfAbsent(wmClass, () => resolved);
+          }
+        } catch (_) {}
+      }
+    }
+    _desktopCatCache = map;
+    _desktopCatLoadedAt = now;
+    return map;
+  }
+
+  static String? _categoryFromXdg(String raw) {
+    final tokens = raw.toLowerCase().split(';').map((t) => t.trim());
+    var hasGame = false,
+        hasBrowser = false,
+        hasComm = false,
+        hasMedia = false,
+        hasReading = false,
+        hasProd = false,
+        hasUtil = false;
+    for (final t in tokens) {
+      if (t.isEmpty) continue;
+      if (const {
+        'game',
+        'arcade',
+        'strategygame',
+        'roleplaying',
+        'shooter',
+        'sportsgame',
+        'simulation',
+        'adventuregame',
+      }.contains(t)) {
+        hasGame = true;
+      } else if (t == 'webbrowser') {
+        hasBrowser = true;
+      } else if (const {
+        'instantmessaging',
+        'chat',
+        'email',
+        'telephony',
+        'videoconference',
+        'ircclient',
+      }.contains(t)) {
+        hasComm = true;
+      } else if (const {
+        'audiovideo',
+        'audio',
+        'video',
+        'music',
+        'player',
+        'tv',
+        'recorder',
+      }.contains(t)) {
+        hasMedia = true;
+      } else if (const {
+        'viewer',
+        'book',
+        'news',
+        'dictionary',
+        'literature',
+        'feed',
+      }.contains(t)) {
+        hasReading = true;
+      } else if (const {
+        'development',
+        'ide',
+        'office',
+        'terminalemulator',
+        'projectmanagement',
+        'calendar',
+        'education',
+        'science',
+        'publishing',
+        'spreadsheet',
+        'wordprocessor',
+        'presentation',
+        'texteditor',
+        'graphics',
+        '2dgraphics',
+        '3dgraphics',
+        'vectorgraphics',
+        'rastergraphics',
+        'photography',
+        'engineering',
+      }.contains(t)) {
+        hasProd = true;
+      } else if (const {
+        'system',
+        'utility',
+        'settings',
+        'filemanager',
+        'monitor',
+        'packagemanager',
+        'emulator',
+        'security',
+        'accessibility',
+        'network',
+      }.contains(t)) {
+        hasUtil = true;
+      }
+    }
+    if (hasGame) return 'Games';
+    if (hasBrowser) return 'Browsers & Web';
+    if (hasComm) return 'Communication & Social';
+    if (hasMedia) return 'Media & Entertainment';
+    if (hasReading) return 'Reading & Reference';
+    if (hasProd) return 'Productivity & Work';
+    if (hasUtil) return 'Utilities & System';
+    return null;
+  }
+
+  static String _classifyAppCategory(
+    String rawApp,
+    Map<String, String> desktopMap,
+  ) {
+    final key = rawApp.trim().toLowerCase();
+    if (key.isEmpty) return 'Other';
+    if (key.startsWith('steam_app_')) return 'Games';
+    if (key.startsWith('chrome-')) return 'Browsers & Web';
+    final fromDesktop = desktopMap[key];
+    if (fromDesktop != null) return fromDesktop;
+
+    if (key == 'steam' ||
+        key == 'com.valvesoftware.steam' ||
+        key == 'lutris' ||
+        key == 'heroic' ||
+        key == 'retroarch' ||
+        key.contains('minecraft')) {
+      return 'Games';
+    }
+    if (key == 'librewolf' ||
+        key == 'firefox' ||
+        key == 'org.mozilla.firefox' ||
+        key.contains('chromium') ||
+        key.contains('google-chrome') ||
+        key.contains('brave') ||
+        key.contains('vivaldi') ||
+        key == 'zen' ||
+        key == 'epiphany') {
+      return 'Browsers & Web';
+    }
+    if (key.contains('discord') ||
+        key.contains('slack') ||
+        key.contains('telegram') ||
+        key.contains('signal') ||
+        key.contains('delta') ||
+        key == 'pidgin' ||
+        key == 'thunderbird' ||
+        key.contains('zoom') ||
+        key.contains('teams')) {
+      return 'Communication & Social';
+    }
+    if (key.contains('spotify') ||
+        key == 'vlc' ||
+        key == 'mpv' ||
+        key == 'obs' ||
+        key == 'kodi' ||
+        key == 'rhythmbox' ||
+        key.contains('youtube')) {
+      return 'Media & Entertainment';
+    }
+    if (key.contains('okular') ||
+        key == 'evince' ||
+        key == 'calibre' ||
+        key == 'foliate' ||
+        key == 'zotero') {
+      return 'Reading & Reference';
+    }
+    if (key == 'code' ||
+        key.startsWith('code-') ||
+        key.contains('visualstudio') ||
+        key == 'cursor' ||
+        key == 'zed' ||
+        key.contains('opencode') ||
+        key == 'chatgpt' ||
+        key == 'claude' ||
+        key.contains('ptyxis') ||
+        key == 'kitty' ||
+        key == 'alacritty' ||
+        key == 'wezterm' ||
+        key == 'konsole' ||
+        key == 'gnome-terminal' ||
+        key.contains('jetbrains') ||
+        key.contains('libreoffice') ||
+        key == 'obsidian' ||
+        key == 'notion') {
+      return 'Productivity & Work';
+    }
+    if (key.contains('nautilus') ||
+        key == 'dolphin' ||
+        key == 'thunar' ||
+        key == 'virt-manager' ||
+        key.contains('calculator') ||
+        key == 'org.gnome.software' ||
+        key == 'org.gnome.extensions' ||
+        key.startsWith('xdg-desktop-portal') ||
+        key.contains('gnome-control-center')) {
+      return 'Utilities & System';
+    }
+    return 'Other';
+  }
 
   int getDailyGoalMs() {
-    final rows = db.select('SELECT value FROM settings WHERE key = ?;', ['daily_goal_ms']);
+    final rows = db
+        .select('SELECT value FROM settings WHERE key = ?;', ['daily_goal_ms']);
     if (rows.isEmpty || rows.first['value'] == null) {
       return 0;
     }
@@ -821,7 +1544,8 @@ class DatabaseService {
 
   final Map<String, String> _settingsCache = {};
   int _lastSettingsFetchMs = 0;
-  static const int _settingsCacheTtlMs = 10000; // 10-second TTL to pick up GUI changes
+  static const int _settingsCacheTtlMs =
+      10000; // 10-second TTL to pick up GUI changes
 
   void _refreshSettingsCache() {
     _settingsCache.clear();
@@ -935,9 +1659,7 @@ class DatabaseService {
   /// 1-minute save grace: timestamp (ms) until which [app] is exempt from
   /// focus blocking, set from the focus warning screen.
   int getFocusGraceUntilMs(String app) {
-    return int.tryParse(
-            getSetting('focus_grace_$app', defaultValue: '0')) ??
-        0;
+    return int.tryParse(getSetting('focus_grace_$app', defaultValue: '0')) ?? 0;
   }
 
   void setFocusGraceMinutes(String app, int minutes) {
@@ -978,7 +1700,9 @@ class DatabaseService {
   int getOvertimeMilestoneIndex(String dateKey) {
     final savedDate = getSetting('overtime_milestone_date');
     if (savedDate != dateKey) return 0;
-    return int.tryParse(getSetting('overtime_milestone_index', defaultValue: '0')) ?? 0;
+    return int.tryParse(
+            getSetting('overtime_milestone_index', defaultValue: '0')) ??
+        0;
   }
 
   void setOvertimeMilestoneIndex(String dateKey, int index) {
@@ -1034,12 +1758,16 @@ class DatabaseService {
       'DELETE FROM sessions WHERE started_at >= ? AND started_at < ?;',
       [startMs, endMs],
     );
-    final sessions = db.updatedRows;
+    final sessions = db.getUpdatedRows();
     db.execute(
       'DELETE FROM focus_sessions WHERE started_at >= ? AND started_at < ?;',
       [startMs, endMs],
     );
-    return sessions + db.updatedRows;
+    final focus = db.getUpdatedRows();
+    db.execute(
+        'DELETE FROM events WHERE at >= ? AND at < ?;', [startMs, endMs]);
+    final events = db.updatedRows;
+    return sessions + focus + events;
   }
 
   /// Delete usage history from [from] (inclusive) to [to] (inclusive day).
@@ -1066,8 +1794,10 @@ class DatabaseService {
   /// Limits, block-list and settings are kept.
   int clearAllUsageData() {
     db.execute('DELETE FROM sessions;');
-    var n = db.updatedRows;
+    var n = db.getUpdatedRows();
     db.execute('DELETE FROM focus_sessions;');
+    n += db.getUpdatedRows();
+    db.execute('DELETE FROM events;');
     n += db.updatedRows;
     try {
       db.execute('DELETE FROM active_focus_state;');
@@ -1099,23 +1829,46 @@ class DatabaseService {
   /// `now - started_at` formula. The orphan's real end is unknowable, so its
   /// duration is capped at [maxDurationMs] (one honest polling interval).
   /// Returns the number of rows repaired.
-  int closeOrphanedSessions({int maxDurationMs = 10000}) {
+  ///
+  /// [preserveId] is the session the session-memory journal just resumed. It
+  /// is still genuinely open, so it must not be treated as an orphan.
+  int closeOrphanedSessions({int maxDurationMs = 10000, int? preserveId}) {
+    final sink = writeSink;
+    if (sink != null) {
+      return sink.closeOrphanedSessions(
+          maxDurationMs: maxDurationMs, preserveId: preserveId);
+    }
     try {
       final rows = db.select(
         'SELECT id, started_at FROM sessions WHERE ended_at IS NULL;',
       );
+      var repaired = 0;
       for (final r in rows) {
         final id = r['id'] as int;
+        if (preserveId != null && id == preserveId) continue;
         final started = r['started_at'] as int;
         final ended = started + maxDurationMs;
         db.execute(
           'UPDATE sessions SET ended_at = ?, duration_ms = ? WHERE id = ?;',
           [ended, maxDurationMs, id],
         );
+        repaired++;
       }
-      return rows.length;
+      return repaired;
     } catch (_) {
       return 0;
     }
   }
+}
+
+class _CatAccum {
+  _CatAccum(this.category);
+  final String category;
+  int totalMs = 0;
+  int appCount = 0;
+  int morningMs = 0;
+  int afternoonMs = 0;
+  int eveningMs = 0;
+  int nightMs = 0;
+  final List<Map<String, dynamic>> topApps = [];
 }

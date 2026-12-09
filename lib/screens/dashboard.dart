@@ -1,20 +1,25 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
-import 'package:screenguard/services/db.dart';
+import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/services/app_icon.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/ui/adaptive.dart';
 import 'package:screenguard/widgets/usage_bar.dart';
-import 'package:screenguard/widgets/app_list.dart';
 import 'package:screenguard/widgets/app_section.dart';
 import 'package:screenguard/widgets/day_chart.dart';
 import 'package:screenguard/widgets/app_pie_chart.dart';
 import 'package:screenguard/widgets/delta_badge.dart';
 import 'package:screenguard/widgets/daily_goal_dialog.dart';
+import 'package:screenguard/widgets/report_cards.dart';
 import 'package:screenguard/widgets/screen_time_ring.dart';
 import 'package:screenguard/utils/format.dart';
 import 'package:screenguard/screens/app_detail.dart';
+import 'package:screenguard/screens/day_detail_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -29,11 +34,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
   int _idleToday = 0;
   int _focusToday = 0;
   List<Map<String, dynamic>> _perApp = [];
+  List<Map<String, dynamic>> _categories = [];
+  int _selectedDayTotalMs = 0;
   List<Map<String, dynamic>> _weekData = [];
   int _goal = 0;
   bool _showHint = true;
   int _untracked = 0;
   StreamSubscription? _sub;
+  final ScrollController _appsScrollController = ScrollController();
 
   int _weekOffset = 0;
   DateTime _selectedDate = DateTime.now();
@@ -50,7 +58,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    _appsScrollController.dispose();
     super.dispose();
+  }
+
+  void _scrollAppsBy(double delta) {
+    if (!_appsScrollController.hasClients) return;
+    final pos = _appsScrollController.position;
+    final target = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+    _appsScrollController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   bool _isSameDay(DateTime a, DateTime b) {
@@ -82,17 +102,35 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _load() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    final perApp = api.usage.perAppForDate(_selectedDate, limit: 30);
+    List<Map<String, dynamic>> cats = const [];
+    int selectedDayTotal = perApp.fold<int>(
+      0,
+      (sum, row) => sum + ((row['t'] as num?)?.toInt() ?? 0),
+    );
+    try {
+      final detail = api.usage.detailedReport(_selectedDate, _selectedDate);
+      cats = ((detail['categories'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => m.cast<String, dynamic>())
+          .toList();
+      final reportedTotal = (detail['totalMs'] as num?)?.toInt() ?? 0;
+      if (reportedTotal > 0) selectedDayTotal = reportedTotal;
+    } catch (_) {}
+
     setState(() {
-      _today = db.todayTotalMs();
-      _yesterday = db.yesterdayTotalMs();
-      _last30DaysTotal = db.last30DaysTotalMs();
-      _weekData = db.getWeekData(weekOffset: _weekOffset);
-      _perApp = db.perAppForDate(_selectedDate);
-      _idleToday = db.getIdleTimeForDate(_selectedDate);
-      _focusToday = db.getCompletedFocusSessionsToday();
-      _untracked = db.recentUnknownSessions();
-      _goal = db.getDailyGoalMs();
+      _today = api.usage.todayTotalMs();
+      _yesterday = api.usage.yesterdayTotalMs();
+      _last30DaysTotal = api.usage.last30DaysTotalMs();
+      _weekData = api.usage.getWeekData(weekOffset: _weekOffset);
+      _perApp = perApp;
+      _categories = cats;
+      _selectedDayTotalMs = selectedDayTotal;
+      _idleToday = api.usage.getIdleTimeForDate(_selectedDate);
+      _focusToday = api.usage.getCompletedFocusSessionsToday();
+      _untracked = api.usage.recentUnknownSessions();
+      _goal = api.policy.getDailyGoalMs();
     });
   }
 
@@ -117,25 +155,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final maxApp = _perApp.isEmpty ? 0 : ((_perApp.first['t'] as int?) ?? 0);
     final isTodaySelected = _isSameDay(_selectedDate, DateTime.now());
     final friendlyDate = _formatDateHeader(_selectedDate);
     final palette = AppPalette.of(context);
 
     return AppScrollView(
       onRefresh: () async => _load(),
+      header: AppPageHeader(
+        title: 'Today',
+        subtitle: _todaySubtitle(),
+      ),
       children: [
-        AppPageHeader(
-          title: 'Today',
-          subtitle: _todaySubtitle(),
-          actions: [
-            OutlinedButton.icon(
-              onPressed: _showSetGoalDialog,
-              icon: const Icon(Icons.flag_outlined, size: 18),
-              label: Text(_goal > 0 ? 'Edit daily goal' : 'Set daily goal'),
-            ),
-          ],
-        ),
         const SizedBox(height: AppSpacing.xl),
 
         // ── Screen time hero ────────────────────────────────────────────────
@@ -157,11 +187,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    'Screen time',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Screen time',
+                          style:
+                              Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                         ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _showSetGoalDialog,
+                        icon: const Icon(Icons.flag_outlined, size: 15),
+                        label: Text(
+                          _goal > 0 ? 'Edit goal' : 'Set daily goal',
+                        ),
+                        style: TextButton.styleFrom(
+                          foregroundColor: Theme.of(context)
+                              .colorScheme
+                              .onSurfaceVariant,
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm,
+                            vertical: AppSpacing.xs,
+                          ),
+                          textStyle: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: AppSpacing.sm),
                   Wrap(
@@ -312,7 +370,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
         const SizedBox(height: AppSpacing.xl),
 
-        // ── Most used apps ──────────────────────────────────────────────────
+        if (_categories.isNotEmpty && _selectedDayTotalMs > 0) ...[
+          _buildCategoryStripCard(friendlyDate),
+          const SizedBox(height: AppSpacing.lg),
+        ],
+
+        // ── Most used apps (horizontal icon+name grid, no layout toggle) ──
         AppSectionHeader(
           title: 'Most used apps',
           subtitle: friendlyDate,
@@ -322,8 +385,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
             AppSpacing.xs,
             AppSpacing.sm,
           ),
-          trailing: !isTodaySelected
-              ? TextButton.icon(
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!isTodaySelected) ...[
+                TextButton.icon(
                   onPressed: () {
                     setState(() {
                       _selectedDate = DateTime.now();
@@ -333,51 +399,86 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   },
                   icon: const Icon(Icons.today, size: 18),
                   label: const Text('Back to Today'),
-                )
-              : null,
+                ),
+                const SizedBox(width: AppSpacing.xs),
+              ],
+              if (_perApp.isNotEmpty) ...[
+                IconButton.outlined(
+                  tooltip: 'Previous apps',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _scrollAppsBy(-260),
+                  icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                IconButton.outlined(
+                  tooltip: 'More apps',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _scrollAppsBy(260),
+                  icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                ),
+              ],
+            ],
+          ),
         ),
         AppSectionCard(
-          padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+          padding: const EdgeInsets.all(AppSpacing.md),
           child: _perApp.isEmpty
               ? Padding(
-                  padding: const EdgeInsets.all(AppSpacing.xl),
+                  padding: const EdgeInsets.all(AppSpacing.lg),
                   child: Center(
                     child: Text(
                       'No app usage recorded for $friendlyDate.',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                     ),
                   ),
                 )
-              : Column(
-                  children: [
-                    for (var i = 0; i < _perApp.length; i++) ...[
-                      Builder(
-                        builder: (context) {
-                          final a = _perApp[i];
-                          final appName = a['app_name'] as String? ?? a['app'] as String;
-                          return AppListTile(
-                            name: appName,
-                            ms: (a['t'] as int?) ?? 0,
-                            maxMs: maxApp,
-                            color: palette.colorAt(i),
-                            iconPath: AppIconService.resolve(a['app'] as String),
-                            onTap: () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => AppDetailScreen(
-                                  app: a['app'] as String,
-                                  name: appName,
-                                ),
+              : SizedBox(
+                  height: 248,
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      dragDevices: {
+                        PointerDeviceKind.touch,
+                        PointerDeviceKind.mouse,
+                        PointerDeviceKind.trackpad,
+                      },
+                    ),
+                    child: GridView.builder(
+                      controller: _appsScrollController,
+                      scrollDirection: Axis.horizontal,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        mainAxisSpacing: AppSpacing.sm,
+                        crossAxisSpacing: AppSpacing.sm,
+                        mainAxisExtent: 228,
+                      ),
+                      itemCount: _perApp.length,
+                      itemBuilder: (context, i) {
+                        final a = _perApp[i];
+                        final appId = a['app'] as String;
+                        final appName =
+                            a['app_name'] as String? ?? appId;
+                        final ms = (a['t'] as int?) ?? 0;
+                        return _TodayAppGridTile(
+                          app: appId,
+                          name: appName,
+                          durationLabel: formatDuration(ms),
+                          accent: palette.colorAt(i),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => AppDetailScreen(
+                                app: appId,
+                                name: appName,
                               ),
                             ),
-                          );
-                        },
-                      ),
-                      if (i != _perApp.length - 1)
-                        const Divider(indent: AppSpacing.lg, endIndent: AppSpacing.lg),
-                    ],
-                  ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
                 ),
         ),
         const SizedBox(height: AppSpacing.lg),
@@ -452,6 +553,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  void _openDayDetail() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => DayDetailScreen(date: _selectedDate),
+      ),
+    );
+  }
+
   Widget _buildAppShareCard() {
     return AppSectionCard(
       padding: const EdgeInsets.all(AppSpacing.xl),
@@ -459,23 +568,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            'App Share',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'App Share',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    const SizedBox(height: AppSpacing.xxs),
+                    Text(
+                      '${_formatDateHeader(_selectedDate)} · Tap chart for breakdown',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
                 ),
-          ),
-          const SizedBox(height: AppSpacing.xxs),
-          Text(
-            _formatDateHeader(_selectedDate),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
+              ),
+              IconButton(
+                tooltip: 'View day & category breakdown',
+                onPressed: _openDayDetail,
+                icon: const Icon(Icons.chevron_right_rounded),
+              ),
+            ],
           ),
           const SizedBox(height: AppSpacing.lg),
           AppPieChart(
             perApp: _perApp,
             idleMs: _idleToday,
+            onTap: _openDayDetail,
           ),
           const SizedBox(height: AppSpacing.md),
           _buildActiveIdleBreakdownRow(),
@@ -539,6 +665,246 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryStripCard(String friendlyDate) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final palette = AppPalette.of(context);
+    final top = _categories.first;
+    final topName = (top['category'] as String?) ?? 'Other';
+    final topMs = (top['t'] as num?)?.toInt() ?? 0;
+    final catSum = _categories.fold<int>(
+      0,
+      (sum, row) => sum + ((row['t'] as num?)?.toInt() ?? 0),
+    );
+    final denom = math.max(catSum, _selectedDayTotalMs);
+    final topPct = denom > 0 ? ((topMs / denom) * 100).round() : 0;
+
+    return AppSectionCard(
+      onTap: _openDayDetail,
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: palette.colorAt(0).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                ),
+                child: Icon(
+                  iconForAppCategory(topName),
+                  size: 18,
+                  color: palette.colorAt(0),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'TOP CATEGORY · ${friendlyDate.toUpperCase()}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        letterSpacing: 0.8,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      topName,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                '${formatDuration(topMs)} ($topPct%)',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: palette.colorAt(0),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: SizedBox(
+              height: 10,
+              child: Row(
+                children: [
+                  for (var i = 0; i < _categories.length; i++)
+                    if (((_categories[i]['t'] as num?)?.toInt() ?? 0) > 0) ...[
+                      if (i > 0) const SizedBox(width: 2),
+                      Expanded(
+                        flex: math.max(
+                          1,
+                          ((_categories[i]['t'] as num?)?.toInt() ?? 0) ~/ 1000,
+                        ),
+                        child: Container(color: palette.colorAt(i)),
+                      ),
+                    ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.md,
+            runSpacing: AppSpacing.xs,
+            children: [
+              for (var i = 0; i < _categories.length && i < 4; i++)
+                if (((_categories[i]['t'] as num?)?.toInt() ?? 0) > 0)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: palette.colorAt(i),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        '${_categories[i]['category']} '
+                        '${denom > 0 ? ((((_categories[i]['t'] as num?)?.toInt() ?? 0) / denom) * 100).round() : 0}%',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TodayAppGridTile extends StatelessWidget {
+  const _TodayAppGridTile({
+    required this.app,
+    required this.name,
+    required this.durationLabel,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String app;
+  final String name;
+  final String durationLabel;
+  final Color accent;
+  final VoidCallback onTap;
+
+  Widget _appImage(BuildContext context, String? path) {
+    Widget letter() => Center(
+          child: Text(
+            name.isNotEmpty ? name[0].toUpperCase() : '?',
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.bold,
+              color: accent,
+            ),
+          ),
+        );
+    if (path == null) return letter();
+    if (AppIconService.isSvg(path)) {
+      return SvgPicture.file(
+        File(path),
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => letter(),
+      );
+    }
+    return Image.file(
+      File(path),
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => letter(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final path = AppIconService.resolve(app);
+
+    return Material(
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.sm,
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: scheme.surface.withValues(alpha: 0.8),
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                ),
+                padding: const EdgeInsets.all(AppSpacing.xs),
+                child: _appImage(context, path),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      durationLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

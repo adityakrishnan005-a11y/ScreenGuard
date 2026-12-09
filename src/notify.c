@@ -44,6 +44,8 @@ static void print_usage(const char *prog) {
         "  -k, --category <CAT>      Notification category (e.g. 'im.received', 'presence')\n"
         "  -s, --sound <PATH>        Sound file path to play asynchronously\n"
         "  -r, --replace-id <ID>     Replace existing notification by ID\n"
+        "  -l, --action-label <TEXT> Click action label (default: 'Open')\n"
+        "  -c, --action-cmd <CMD>    Shell command to run when notification is clicked\n"
         "  -v, --verbose             Print debug info to stderr\n"
         "  -h, --help                Show this help message\n",
         prog);
@@ -110,12 +112,68 @@ static const char *resolve_default_icon(void) {
     return "dialog-information";
 }
 
+typedef struct {
+    guint32 nid;
+    const char *action_cmd;
+    GMainLoop *loop;
+} notify_watch_ctx;
+
+static void on_action_invoked(GDBusConnection *conn,
+                              const gchar *sender_name,
+                              const gchar *object_path,
+                              const gchar *interface_name,
+                              const gchar *signal_name,
+                              GVariant *parameters,
+                              gpointer user_data) {
+    (void)conn; (void)sender_name; (void)object_path;
+    (void)interface_name; (void)signal_name;
+    notify_watch_ctx *ctx = (notify_watch_ctx *)user_data;
+    guint32 id = 0;
+    const gchar *key = NULL;
+    g_variant_get(parameters, "(u&s)", &id, &key);
+    if (id == ctx->nid && ctx->action_cmd && ctx->action_cmd[0]) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            setsid();
+            execl("/bin/sh", "sh", "-c", ctx->action_cmd, (char *)NULL);
+            _exit(127);
+        }
+        g_main_loop_quit(ctx->loop);
+    }
+}
+
+static void on_notification_closed(GDBusConnection *conn,
+                                   const gchar *sender_name,
+                                   const gchar *object_path,
+                                   const gchar *interface_name,
+                                   const gchar *signal_name,
+                                   GVariant *parameters,
+                                   gpointer user_data) {
+    (void)conn; (void)sender_name; (void)object_path;
+    (void)interface_name; (void)signal_name;
+    notify_watch_ctx *ctx = (notify_watch_ctx *)user_data;
+    guint32 id = 0;
+    guint32 reason = 0;
+    g_variant_get(parameters, "(uu)", &id, &reason);
+    if (id == ctx->nid) {
+        g_main_loop_quit(ctx->loop);
+    }
+}
+
+static gboolean on_watch_timeout(gpointer user_data) {
+    notify_watch_ctx *ctx = (notify_watch_ctx *)user_data;
+    g_main_loop_quit(ctx->loop);
+    return G_SOURCE_REMOVE;
+}
+
 int main(int argc, char **argv) {
     const char *title = NULL;
     const char *body = "";
     const char *icon = NULL;
     const char *sound = NULL;
     const char *category = NULL;
+    const char *action_label = "Open";
+    const char *action_cmd = NULL;
     int urgency = 1; // 0=low, 1=normal, 2=critical
     int expire_ms = DEFAULT_TIMEOUT_MS;
     guint32 replace_id = 0;
@@ -140,6 +198,10 @@ int main(int argc, char **argv) {
             sound = argv[++i];
         } else if ((strcmp(arg, "-k") == 0 || strcmp(arg, "--category") == 0) && i + 1 < argc) {
             category = argv[++i];
+        } else if ((strcmp(arg, "-l") == 0 || strcmp(arg, "--action-label") == 0) && i + 1 < argc) {
+            action_label = argv[++i];
+        } else if ((strcmp(arg, "-c") == 0 || strcmp(arg, "--action-cmd") == 0) && i + 1 < argc) {
+            action_cmd = argv[++i];
         } else if ((strcmp(arg, "-e") == 0 || strcmp(arg, "--expire") == 0) && i + 1 < argc) {
             expire_ms = atoi(argv[++i]);
         } else if ((strcmp(arg, "-r") == 0 || strcmp(arg, "--replace-id") == 0) && i + 1 < argc) {
@@ -176,6 +238,33 @@ int main(int argc, char **argv) {
 
     ensure_session_bus_env();
 
+    int watch_pipe[2] = {-1, -1};
+    int has_action = (action_cmd && action_cmd[0] != '\0');
+    if (has_action) {
+        if (pipe(watch_pipe) == 0) {
+            pid_t wpid = fork();
+            if (wpid > 0) {
+                /* Parent waits briefly until child confirms Notify succeeded, then exits. */
+                close(watch_pipe[1]);
+                char status = '0';
+                ssize_t n = read(watch_pipe[0], &status, 1);
+                close(watch_pipe[0]);
+                return (n == 1 && status == '1') ? 0 : 1;
+            }
+            if (wpid == 0) {
+                close(watch_pipe[0]);
+                setsid();
+            } else {
+                close(watch_pipe[0]);
+                close(watch_pipe[1]);
+                watch_pipe[0] = watch_pipe[1] = -1;
+                has_action = 0;
+            }
+        } else {
+            has_action = 0;
+        }
+    }
+
     GError *error = NULL;
     GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     if (!conn) {
@@ -184,6 +273,11 @@ int main(int argc, char **argv) {
                     error ? error->message : "unknown");
         }
         g_clear_error(&error);
+        if (watch_pipe[1] >= 0) {
+            char fail = '0';
+            (void)write(watch_pipe[1], &fail, 1);
+            close(watch_pipe[1]);
+        }
 
         // Fallback to notify-send if D-Bus GIO connection failed
         pid_t fb = fork();
@@ -210,9 +304,42 @@ int main(int argc, char **argv) {
     // an app with a transient CLI sender causes GNOME to destroy the notification
     // immediately when the CLI process disconnects from D-Bus (_onNameVanished).
 
-    // Empty actions array
     GVariantBuilder actions_builder;
     g_variant_builder_init(&actions_builder, G_VARIANT_TYPE("as"));
+    if (has_action) {
+        g_variant_builder_add(&actions_builder, "s", "default");
+        g_variant_builder_add(&actions_builder, "s",
+                              (action_label && action_label[0]) ? action_label : "Open");
+    }
+
+    notify_watch_ctx wctx = { .nid = 0, .action_cmd = action_cmd, .loop = NULL };
+    guint sub_action = 0;
+    guint sub_closed = 0;
+    if (has_action) {
+        wctx.loop = g_main_loop_new(NULL, FALSE);
+        sub_action = g_dbus_connection_signal_subscribe(
+            conn,
+            "org.freedesktop.Notifications",
+            "org.freedesktop.Notifications",
+            "ActionInvoked",
+            "/org/freedesktop/Notifications",
+            NULL,
+            G_DBUS_SIGNAL_FLAGS_NONE,
+            on_action_invoked,
+            &wctx,
+            NULL);
+        sub_closed = g_dbus_connection_signal_subscribe(
+            conn,
+            "org.freedesktop.Notifications",
+            "org.freedesktop.Notifications",
+            "NotificationClosed",
+            "/org/freedesktop/Notifications",
+            NULL,
+            G_DBUS_SIGNAL_FLAGS_NONE,
+            on_notification_closed,
+            &wctx,
+            NULL);
+    }
 
     GVariant *params = g_variant_new(
         "(susssasa{sv}i)",
@@ -246,6 +373,14 @@ int main(int argc, char **argv) {
                     error ? error->message : "unknown");
         }
         g_clear_error(&error);
+        if (watch_pipe[1] >= 0) {
+            char fail = '0';
+            (void)write(watch_pipe[1], &fail, 1);
+            close(watch_pipe[1]);
+        }
+        if (sub_action) g_dbus_connection_signal_unsubscribe(conn, sub_action);
+        if (sub_closed) g_dbus_connection_signal_unsubscribe(conn, sub_closed);
+        if (wctx.loop) g_main_loop_unref(wctx.loop);
         g_object_unref(conn);
         return 1;
     }
@@ -255,8 +390,29 @@ int main(int argc, char **argv) {
     if (verbose) {
         printf("ID: %u\n", nid);
     }
-
     g_variant_unref(res);
+
+    if (has_action) {
+        wctx.nid = nid;
+        if (watch_pipe[1] >= 0) {
+            char ok = '1';
+            (void)write(watch_pipe[1], &ok, 1);
+            close(watch_pipe[1]);
+        }
+        int null_fd = open("/dev/null", O_RDWR);
+        if (null_fd >= 0) {
+            dup2(null_fd, STDIN_FILENO);
+            dup2(null_fd, STDOUT_FILENO);
+            dup2(null_fd, STDERR_FILENO);
+            close(null_fd);
+        }
+        g_timeout_add_seconds(3600, on_watch_timeout, &wctx);
+        g_main_loop_run(wctx.loop);
+        if (sub_action) g_dbus_connection_signal_unsubscribe(conn, sub_action);
+        if (sub_closed) g_dbus_connection_signal_unsubscribe(conn, sub_closed);
+        g_main_loop_unref(wctx.loop);
+    }
+
     g_object_unref(conn);
     return 0;
 }

@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:screenguard/services/db.dart';
+import 'package:screenguard/api/policy_api.dart';
 import 'package:screenguard/services/sound_service.dart';
 
 /// Centralized notification service for ScreenGuard.
@@ -44,10 +44,28 @@ class NotificationService {
     return null;
   }
 
+  /// Resolves the installed `screenguard` GUI binary for clickable notifications.
+  static String findGuiBinary() {
+    final home = Platform.environment['HOME'] ?? '';
+    final candidates = [
+      '${File(Platform.resolvedExecutable).parent.path}/screenguard',
+      '$home/.local/opt/screenguard/screenguard',
+      '$home/.local/bin/screenguard',
+      '/opt/screenguard/screenguard',
+      '/usr/local/bin/screenguard',
+      '/usr/bin/screenguard',
+      'build/linux/x64/release/bundle/screenguard',
+    ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    return 'screenguard';
+  }
+
   /// Sends a desktop notification and plays the associated audio cue
   /// according to user preferences stored in SQLite.
   static Future<void> show({
-    required DatabaseService db,
+    required PolicyApi policy,
     required String eventKey,
     required String title,
     required String body,
@@ -55,9 +73,11 @@ class NotificationService {
     String urgency = 'normal',
     int timeoutMs = 5000,
     bool playSound = true,
+    String? actionLabel,
+    String? actionCommand,
   }) async {
-    final notifyGlobal = db.isNotificationsGloballyEnabled();
-    final notifyEvent = db.isEventNotificationEnabled(eventKey);
+    final notifyGlobal = policy.isNotificationsGloballyEnabled();
+    final notifyEvent = policy.isEventNotificationEnabled(eventKey);
 
     // 1. Desktop Notification
     if (notifyGlobal && notifyEvent) {
@@ -69,15 +89,20 @@ class NotificationService {
 
         final bin = _findNotifyBinary();
         if (bin != null) {
+          final args = <String>[
+            '-t', title,
+            '-b', body,
+            '-i', icon,
+            '-u', urgency,
+            '-e', timeoutMs.toString(),
+            if (actionCommand != null && actionCommand.isNotEmpty) ...[
+              '-l', actionLabel ?? 'Open',
+              '-c', actionCommand,
+            ],
+          ];
           Process.run(
             bin,
-            [
-              '-t', title,
-              '-b', body,
-              '-i', icon,
-              '-u', urgency,
-              '-e', timeoutMs.toString(),
-            ],
+            args,
             environment: {
               ...Platform.environment,
               'DBUS_SESSION_BUS_ADDRESS': dbusBus,
@@ -120,11 +145,11 @@ class NotificationService {
 
     // 2. Sound Cue
     if (playSound &&
-        db.isSoundGloballyEnabled() &&
-        db.isEventSoundEnabled(eventKey)) {
+        policy.isSoundGloballyEnabled() &&
+        policy.isEventSoundEnabled(eventKey)) {
       try {
-        final soundTheme = db.getSoundTheme();
-        final customPath = db.getCustomSoundPath();
+        final soundTheme = policy.getSoundTheme();
+        final customPath = policy.getCustomSoundPath();
         SoundService.playSound(soundId: soundTheme, customPath: customPath);
       } catch (e) {
         stderr.writeln('[notify] error playing sound: $e');

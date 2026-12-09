@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:screenguard/services/db.dart';
+import 'package:screenguard/api/screenguard_api.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/utils/format.dart';
 
@@ -137,21 +137,21 @@ class _AppLimitDialogState extends State<AppLimitDialog> {
           TextButton(
             style: TextButton.styleFrom(foregroundColor: palette.danger),
             onPressed: () {
-              final db = Provider.of<DatabaseService>(context, listen: false);
-              db.deleteAppLimit(widget.app);
-              Navigator.of(context).pop();
+              final api = Provider.of<ScreenGuardApi>(context, listen: false);
+              api.policy.deleteAppLimit(widget.app);
+              Navigator.of(context).pop(true);
             },
             child: const Text('Remove Limit'),
           ),
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(context).pop(false),
           child: const Text('Cancel'),
         ),
         FilledButton(
           onPressed: () {
-            final db = Provider.of<DatabaseService>(context, listen: false);
-            db.setAppLimit(widget.app, _selectedMs);
-            Navigator.of(context).pop();
+            final api = Provider.of<ScreenGuardApi>(context, listen: false);
+            api.policy.setAppLimit(widget.app, _selectedMs);
+            Navigator.of(context).pop(true);
           },
           child: const Text('Save Limit'),
         ),

@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 
 import 'package:screenguard/services/app_icon.dart';
 import 'package:screenguard/services/app_resolver.dart';
-import 'package:screenguard/services/db.dart';
+import 'package:screenguard/api/screenguard_api.dart';
+import 'package:screenguard/api/transport.dart';
 import 'package:screenguard/services/notification_service.dart';
 import 'package:screenguard/theme/app_theme.dart';
 import 'package:screenguard/ui/adaptive.dart';
@@ -32,6 +34,9 @@ class FocusScreenState extends State<FocusScreen> {
   int _breakDurationMinutes = 5;
   int _currentCycle = 1;
   int _totalCycles = 1;
+  bool _pomodoroEnabled = false;
+  bool _isAppGridLayout = false;
+  int _completedSessionsToday = 0;
 
   List<Map<String, dynamic>> _profiles = [];
   int? _selectedProfileId;
@@ -43,6 +48,7 @@ class FocusScreenState extends State<FocusScreen> {
   final AppResolver _resolver = AppResolver();
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _appsScrollController = ScrollController();
 
   @override
   void initState() {
@@ -57,7 +63,19 @@ class FocusScreenState extends State<FocusScreen> {
   void dispose() {
     _timer?.cancel();
     _searchController.dispose();
+    _appsScrollController.dispose();
     super.dispose();
+  }
+
+  void _scrollAppsBy(double delta) {
+    if (!_appsScrollController.hasClients) return;
+    final pos = _appsScrollController.position;
+    final target = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+    _appsScrollController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   /// Reloads modes and settings. Called when the Focus tab becomes visible so
@@ -84,10 +102,15 @@ class FocusScreenState extends State<FocusScreen> {
   }
 
   void _loadApps() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
 
     // Build a lookup of DB-tracked totals keyed by app id.
-    final tracked = db.allTrackedApps();
+    List<Map<String, dynamic>> tracked;
+    try {
+      tracked = api.usage.allTrackedApps();
+    } on TransportException {
+      tracked = const [];
+    }
     final trackedTotals = <String, int>{};
     for (final row in tracked) {
       trackedTotals[row['app'] as String] = (row['t'] as int?) ?? 0;
@@ -118,11 +141,27 @@ class FocusScreenState extends State<FocusScreen> {
   }
 
   void _loadState() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    final state = db.getActiveFocusState();
-    final profiles = db.getFocusProfiles();
-
-    var selected = db.getActiveFocusProfileId();
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    final Map<String, dynamic>? state;
+    final List<Map<String, dynamic>> profiles;
+    int? selected;
+    final bool pomodoroEnabled;
+    final bool isGridLayout;
+    try {
+      state = api.policy.getActiveFocusState();
+      profiles = api.policy.getFocusProfiles();
+      selected = api.policy.getActiveFocusProfileId();
+      pomodoroEnabled = api.policy.isPomodoroLoopEnabled();
+      isGridLayout = api.policy.isFocusAppGridLayout();
+    } on TransportException {
+      return;
+    }
+    var completedToday = _completedSessionsToday;
+    try {
+      completedToday = api.usage.getCompletedFocusSessionsToday();
+    } on TransportException {
+      // Keep cached count if usage worker is briefly unavailable.
+    }
     if (selected == null && profiles.isNotEmpty) {
       selected = profiles.first['id'] as int;
     }
@@ -141,15 +180,23 @@ class FocusScreenState extends State<FocusScreen> {
     final selectedProfile = _findProfile(profiles, selected) ??
         (profiles.isEmpty ? null : profiles.first);
     final effectiveId = selectedProfile?['id'] as int?;
-    final apps = effectiveId != null
-        ? db.getFocusProfileApps(effectiveId)
-        : <String>{};
+    final Set<String> apps;
+    try {
+      apps = effectiveId != null
+          ? api.policy.getFocusProfileApps(effectiveId)
+          : <String>{};
+    } on TransportException {
+      return;
+    }
 
     setState(() {
       _profiles = profiles;
       _selectedProfileId = effectiveId;
       _activeProfileId = activeProfileId;
       _distractingApps = apps;
+      _pomodoroEnabled = pomodoroEnabled;
+      _isAppGridLayout = isGridLayout;
+      _completedSessionsToday = completedToday;
 
       if (state != null) {
         _isPaused = (state['is_paused'] as int? ?? 0) == 1;
@@ -167,10 +214,18 @@ class FocusScreenState extends State<FocusScreen> {
                   : _selectedDurationMinutes * 60);
           _isActive = true;
         } else {
-          final endTime = state['end_time_ms'] as int;
+          // A legacy/migrated row can carry a NULL end_time_ms; the old
+          // `as int` cast crashed the screen (DART-9). Fall back to the
+          // stored remaining time / selected duration.
+          final endTime = state['end_time_ms'] as int?;
           final now = DateTime.now().millisecondsSinceEpoch;
-          _remainingSeconds =
-              ((endTime - now) / 1000).ceil().clamp(0, 999999);
+          if (endTime != null) {
+            _remainingSeconds =
+                ((endTime - now) / 1000).ceil().clamp(0, 999999);
+          } else {
+            _remainingSeconds = (state['remaining_seconds'] as int?) ??
+                _selectedDurationMinutes * 60;
+          }
           _isActive = _remainingSeconds > 0;
         }
       } else {
@@ -187,59 +242,73 @@ class FocusScreenState extends State<FocusScreen> {
   }
 
   void _updateTimer() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    final state = db.getActiveFocusState();
-    if (state != null) {
-      final isPaused = (state['is_paused'] as int? ?? 0) == 1;
-      final isBreakNow = (state['is_break'] as int? ?? 0) == 1;
-      final cycle = state['current_cycle'] as int? ?? 1;
-      final totalCyc = state['total_cycles'] as int? ?? 1;
-      final brkMins = state['break_duration_minutes'] as int? ?? 5;
-      final stateProfile = state['profile_id'] as int?;
-
-      if (isPaused) {
-        setState(() {
-          _isActive = true;
-          _isPaused = true;
-          _isBreak = isBreakNow;
-          _currentCycle = cycle;
-          _totalCycles = totalCyc;
-          _breakDurationMinutes = brkMins;
-          if (stateProfile != null) _activeProfileId = stateProfile;
-          _remainingSeconds = (state['remaining_seconds'] as int?) ??
-              (isBreakNow
-                  ? brkMins * 60
-                  : _selectedDurationMinutes * 60);
-        });
+    if (!mounted) return;
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    try {
+      if (_profiles.isEmpty) {
+        _loadState();
         return;
       }
-      final endTime = state['end_time_ms'] as int;
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final diff = ((endTime - now) / 1000).ceil();
-      if (diff <= 0) {
-        // Phase completed — let DB transition to next phase, then reload UI.
-        db.getActiveFocusState(); // triggers the DB state machine
-        _loadState(); // reload whatever phase is now active
-      } else {
-        setState(() {
-          _isActive = true;
-          _isPaused = false;
-          _isBreak = isBreakNow;
-          _currentCycle = cycle;
-          _totalCycles = totalCyc;
-          _breakDurationMinutes = brkMins;
-          if (stateProfile != null) _activeProfileId = stateProfile;
-          _remainingSeconds = diff;
-        });
+      final state = api.policy.getActiveFocusState();
+      if (state != null) {
+        final isPaused = (state['is_paused'] as int? ?? 0) == 1;
+        final isBreakNow = (state['is_break'] as int? ?? 0) == 1;
+        final cycle = state['current_cycle'] as int? ?? 1;
+        final totalCyc = state['total_cycles'] as int? ?? 1;
+        final brkMins = state['break_duration_minutes'] as int? ?? 5;
+        final stateProfile = state['profile_id'] as int?;
+
+        if (isPaused) {
+          setState(() {
+            _isActive = true;
+            _isPaused = true;
+            _isBreak = isBreakNow;
+            _currentCycle = cycle;
+            _totalCycles = totalCyc;
+            _breakDurationMinutes = brkMins;
+            if (stateProfile != null) _activeProfileId = stateProfile;
+            _remainingSeconds = (state['remaining_seconds'] as int?) ??
+                (isBreakNow
+                    ? brkMins * 60
+                    : _selectedDurationMinutes * 60);
+          });
+          return;
+        }
+        final endTime = state['end_time_ms'] as int?;
+        if (endTime == null) {
+          _loadState();
+          return;
+        }
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final diff = ((endTime - now) / 1000).ceil();
+        if (diff <= 0) {
+          // Phase completed — let DB transition to next phase, then reload UI.
+          api.policy.getActiveFocusState(); // triggers the DB state machine
+          _loadState(); // reload whatever phase is now active
+        } else {
+          setState(() {
+            _isActive = true;
+            _isPaused = false;
+            _isBreak = isBreakNow;
+            _currentCycle = cycle;
+            _totalCycles = totalCyc;
+            _breakDurationMinutes = brkMins;
+            if (stateProfile != null) _activeProfileId = stateProfile;
+            _remainingSeconds = diff;
+          });
+        }
+      } else if (_isActive) {
+        // Session fully ended (all cycles done).
+        _loadState();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('🎉 All Focus Sessions Complete! Great work!'),
+          ),
+        );
       }
-    } else if (_isActive) {
-      // Session fully ended (all cycles done).
-      _loadState();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('🎉 All Focus Sessions Complete! Great work!'),
-        ),
-      );
+    } on TransportException {
+      // Policy worker restarting or temporarily unavailable; retry next tick.
+      return;
     }
   }
 
@@ -260,12 +329,12 @@ class FocusScreenState extends State<FocusScreen> {
     }
     if (id == _selectedProfileId) return;
 
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.setActiveFocusProfile(id);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.setActiveFocusProfile(id);
     final profile = _findProfile(_profiles, id);
     setState(() {
       _selectedProfileId = id;
-      _distractingApps = db.getFocusProfileApps(id);
+      _distractingApps = api.policy.getFocusProfileApps(id);
       if (!_isActive) {
         _selectedDurationMinutes =
             (profile?['duration_minutes'] as int?) ?? 25;
@@ -275,8 +344,8 @@ class FocusScreenState extends State<FocusScreen> {
   }
 
   void _toggleFocusApp(int profileId, String app) {
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.toggleFocusProfileApp(profileId, app);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.toggleFocusProfileApp(profileId, app);
     setState(() {
       final next = Set<String>.from(_distractingApps);
       if (!next.add(app)) next.remove(app);
@@ -293,8 +362,8 @@ class FocusScreenState extends State<FocusScreen> {
     final profile = _currentProfile;
     if (profile == null) return;
     final profileId = profile['id'] as int;
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.updateFocusProfile(
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.updateFocusProfile(
       profileId,
       durationMinutes: durationMinutes,
       customDurationMinutes: customDurationMinutes,
@@ -302,7 +371,7 @@ class FocusScreenState extends State<FocusScreen> {
       breakMinutes: breakMinutes,
     );
 
-    final updated = db.getFocusProfile(profileId);
+    final updated = api.policy.getFocusProfile(profileId);
     setState(() {
       if (updated != null) {
         final index = _profiles.indexWhere((p) => p['id'] == profileId);
@@ -321,12 +390,12 @@ class FocusScreenState extends State<FocusScreen> {
     final profileId = profile['id'] as int;
     final profileName = profile['name'] as String? ?? 'Focus';
 
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.startFocusSession(_selectedDurationMinutes, profileId: profileId);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.startFocusSession(_selectedDurationMinutes, profileId: profileId);
     _loadState();
 
     NotificationService.show(
-      db: db,
+      policy: api.policy,
       eventKey: 'focus_mode',
       title: 'Focus Mode Started 🎯',
       body: '$profileName focus session active for '
@@ -336,12 +405,12 @@ class FocusScreenState extends State<FocusScreen> {
   }
 
   void _pauseSession() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.pauseFocusSession();
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.pauseFocusSession();
     _loadState();
 
     NotificationService.show(
-      db: db,
+      policy: api.policy,
       eventKey: 'focus_mode',
       title: 'Focus Mode Paused ⏸️',
       body: 'Your focus session is temporarily paused.',
@@ -350,12 +419,12 @@ class FocusScreenState extends State<FocusScreen> {
   }
 
   void _resumeSession() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.resumeFocusSession();
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.resumeFocusSession();
     _loadState();
 
     NotificationService.show(
-      db: db,
+      policy: api.policy,
       eventKey: 'focus_mode',
       title: 'Focus Mode Resumed ▶️',
       body: 'Focus session resumed.',
@@ -364,8 +433,8 @@ class FocusScreenState extends State<FocusScreen> {
   }
 
   void _cancelSession() {
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.cancelFocusSession();
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.cancelFocusSession();
     _loadState();
   }
 
@@ -446,9 +515,9 @@ class FocusScreenState extends State<FocusScreen> {
     );
     if (draft == null || !mounted) return;
 
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    final id = db.addFocusProfile(draft.name, icon: draft.icon);
-    db.setActiveFocusProfile(id);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    final id = api.policy.addFocusProfile(draft.name, icon: draft.icon);
+    api.policy.setActiveFocusProfile(id);
     _loadState();
   }
 
@@ -488,8 +557,8 @@ class FocusScreenState extends State<FocusScreen> {
     );
     if (name == null || !mounted) return;
 
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.updateFocusProfile(profile['id'] as int, name: name);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.updateFocusProfile(profile['id'] as int, name: name);
     _loadState();
   }
 
@@ -504,8 +573,8 @@ class FocusScreenState extends State<FocusScreen> {
     );
     if (icon == null || !mounted) return;
 
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.updateFocusProfile(profile['id'] as int, icon: icon);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.updateFocusProfile(profile['id'] as int, icon: icon);
     _loadState();
   }
 
@@ -539,8 +608,8 @@ class FocusScreenState extends State<FocusScreen> {
     );
     if (confirmed != true || !mounted) return;
 
-    final db = Provider.of<DatabaseService>(context, listen: false);
-    db.deleteFocusProfile(profile['id'] as int);
+    final api = Provider.of<ScreenGuardApi>(context, listen: false);
+    api.policy.deleteFocusProfile(profile['id'] as int);
     _loadState();
   }
 
@@ -559,9 +628,9 @@ class FocusScreenState extends State<FocusScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final db = Provider.of<DatabaseService>(context);
-    final completedCount = db.getCompletedFocusSessionsToday();
-    final pomodoroEnabled = db.isPomodoroLoopEnabled();
+    final api = Provider.of<ScreenGuardApi>(context);
+    final completedCount = _completedSessionsToday;
+    final pomodoroEnabled = _pomodoroEnabled;
 
     final filteredApps = _allApps.where((item) {
       final name =
@@ -570,11 +639,11 @@ class FocusScreenState extends State<FocusScreen> {
     }).toList();
 
     return AppScrollView(
+      header: const AppPageHeader(
+        title: 'Focus',
+        subtitle: 'Pick a mode, block distractions and protect deep work',
+      ),
       children: [
-        const AppPageHeader(
-          title: 'Focus',
-          subtitle: 'Pick a mode, block distractions and protect deep work',
-        ),
         const SizedBox(height: AppSpacing.xl),
         FocusProfileSelector(
           profiles: _profiles,
@@ -586,7 +655,7 @@ class FocusScreenState extends State<FocusScreen> {
         const SizedBox(height: AppSpacing.md),
         _buildModeCard(
           context,
-          db: db,
+          api: api,
           completedCount: completedCount,
           pomodoroEnabled: pomodoroEnabled,
           filteredApps: filteredApps,
@@ -597,7 +666,7 @@ class FocusScreenState extends State<FocusScreen> {
 
   Widget _buildModeCard(
     BuildContext context, {
-    required DatabaseService db,
+    required ScreenGuardApi api,
     required int completedCount,
     required bool pomodoroEnabled,
     required List<Map<String, dynamic>> filteredApps,
@@ -733,7 +802,7 @@ class FocusScreenState extends State<FocusScreen> {
           else
             _buildIdleBody(
               context,
-              db: db,
+              api: api,
               palette: palette,
               scheme: scheme,
               profile: profile,
@@ -749,7 +818,7 @@ class FocusScreenState extends State<FocusScreen> {
 
   Widget _buildIdleBody(
     BuildContext context, {
-    required DatabaseService db,
+    required ScreenGuardApi api,
     required AppPalette palette,
     required ColorScheme scheme,
     required Map<String, dynamic> profile,
@@ -847,7 +916,7 @@ class FocusScreenState extends State<FocusScreen> {
 
     final apps = _buildAppsPicker(
       context,
-      db: db,
+      api: api,
       profileId: profileId,
       profileName: profileName,
       filteredApps: filteredApps,
@@ -1066,7 +1135,7 @@ class FocusScreenState extends State<FocusScreen> {
 
   Widget _buildAppsPicker(
     BuildContext context, {
-    required DatabaseService db,
+    required ScreenGuardApi api,
     required int profileId,
     required String profileName,
     required List<Map<String, dynamic>> filteredApps,
@@ -1076,9 +1145,16 @@ class FocusScreenState extends State<FocusScreen> {
 
     final layoutToggle = SegmentedButton<bool>(
       showSelectedIcon: false,
-      selected: {db.isFocusAppGridLayout()},
-      onSelectionChanged: (selection) =>
-          setState(() => db.setFocusAppGridLayout(selection.first)),
+      selected: {_isAppGridLayout},
+      onSelectionChanged: (selection) {
+        final next = selection.first;
+        try {
+          api.policy.setFocusAppGridLayout(next);
+          setState(() => _isAppGridLayout = next);
+        } on TransportException {
+          // Leave layout unchanged if policy worker is briefly unavailable.
+        }
+      },
       segments: const [
         ButtonSegment(
           value: false,
@@ -1109,9 +1185,44 @@ class FocusScreenState extends State<FocusScreen> {
             hintText: 'Search installed apps...',
             prefixIcon: Icon(Icons.search_rounded),
           ),
-          onChanged: (val) => setState(() => _searchQuery = val),
+          onChanged: (val) {
+            setState(() => _searchQuery = val);
+            if (_appsScrollController.hasClients) {
+              _appsScrollController.jumpTo(0);
+            }
+          },
         ),
-        const SizedBox(height: AppSpacing.lg),
+        const SizedBox(height: AppSpacing.md),
+        if (filteredApps.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Scroll sideways or use arrows to browse ${filteredApps.length} apps',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton.outlined(
+                  tooltip: 'Previous apps',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _scrollAppsBy(-280),
+                  icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                IconButton.outlined(
+                  tooltip: 'More apps',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _scrollAppsBy(280),
+                  icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                ),
+              ],
+            ),
+          ),
         if (filteredApps.isEmpty)
           Padding(
             padding: const EdgeInsets.all(AppSpacing.lg),
@@ -1122,62 +1233,87 @@ class FocusScreenState extends State<FocusScreen> {
               ),
             ),
           )
-        else if (db.isFocusAppGridLayout())
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 110,
-              mainAxisSpacing: AppSpacing.md,
-              crossAxisSpacing: AppSpacing.md,
-              childAspectRatio: 0.92,
-            ),
-            itemCount: filteredApps.length,
-            itemBuilder: (context, index) {
-              final item = filteredApps[index];
-              final app = item['app'] as String;
-              return _AppGridTile(
-                app: app,
-                name: item['app_name'] as String? ?? app,
-                selected: _distractingApps.contains(app),
-                onTap: () => _toggleFocusApp(profileId, app),
-              );
-            },
-          )
         else
-          ListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: filteredApps.length,
-            itemBuilder: (context, index) {
-              final item = filteredApps[index];
-              final app = item['app'] as String;
-              final name = item['app_name'] as String? ?? app;
-              final totalMs = item['t'] as int? ?? 0;
-              final isBlocked = _distractingApps.contains(app);
+          SizedBox(
+            height: 318,
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                dragDevices: {
+                  PointerDeviceKind.touch,
+                  PointerDeviceKind.mouse,
+                  PointerDeviceKind.trackpad,
+                },
+              ),
+              child: _isAppGridLayout
+                  ? GridView.builder(
+                      controller: _appsScrollController,
+                      scrollDirection: Axis.horizontal,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        mainAxisSpacing: AppSpacing.md,
+                        crossAxisSpacing: AppSpacing.md,
+                        mainAxisExtent: 108,
+                      ),
+                      itemCount: filteredApps.length,
+                      itemBuilder: (context, index) {
+                        final item = filteredApps[index];
+                        final app = item['app'] as String;
+                        return _AppGridTile(
+                          app: app,
+                          name: item['app_name'] as String? ?? app,
+                          selected: _distractingApps.contains(app),
+                          onTap: () => _toggleFocusApp(profileId, app),
+                        );
+                      },
+                    )
+                  : GridView.builder(
+                      controller: _appsScrollController,
+                      scrollDirection: Axis.horizontal,
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 4,
+                        mainAxisSpacing: AppSpacing.sm,
+                        crossAxisSpacing: AppSpacing.xs,
+                        mainAxisExtent: 260,
+                      ),
+                      itemCount: filteredApps.length,
+                      itemBuilder: (context, index) {
+                        final item = filteredApps[index];
+                        final app = item['app'] as String;
+                        final name = item['app_name'] as String? ?? app;
+                        final totalMs = item['t'] as int? ?? 0;
+                        final isBlocked = _distractingApps.contains(app);
 
-              return CheckboxListTile(
-                value: isBlocked,
-                checkboxShape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                ),
-                title: Text(
-                  name,
-                  style: theme.textTheme.bodyLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                subtitle: Text(
-                  totalMs > 0
-                      ? 'Total tracked: ${formatDuration(totalMs)}'
-                      : 'Not yet tracked',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                onChanged: (_) => _toggleFocusApp(profileId, app),
-              );
-            },
+                        return CheckboxListTile(
+                          dense: true,
+                          value: isBlocked,
+                          checkboxShape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                          ),
+                          title: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            totalMs > 0
+                                ? 'Tracked: ${formatDuration(totalMs)}'
+                                : 'Not yet tracked',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          onChanged: (_) => _toggleFocusApp(profileId, app),
+                        );
+                      },
+                    ),
+            ),
           ),
       ],
     );
@@ -1390,7 +1526,11 @@ class _AppGridTile extends StatelessWidget {
       return letter();
     }
     if (AppIconService.isSvg(path)) {
-      return SvgPicture.file(File(path), fit: BoxFit.contain);
+      return SvgPicture.file(
+        File(path),
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => letter(),
+      );
     }
     return Image.file(
       File(path),

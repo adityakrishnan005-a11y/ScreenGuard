@@ -1,6 +1,6 @@
 # Maintainer: Aditya Krishnan <aditya.krishnan005@gmail.com>
 pkgname=screenguard
-pkgver=1.1.2
+pkgver=1.2.0.beta1
 pkgrel=1
 pkgdesc="Screen time tracker for Linux (Flutter GUI + Dart daemon)"
 arch=('x86_64')
@@ -17,6 +17,11 @@ conflicts=('screenguard-git')
 source=("$pkgname-$pkgver-x86_64.tar.gz::https://github.com/adityakrishnan005-a11y/ScreenGuard/releases/download/v$pkgver/$pkgname-$pkgver-x86_64.tar.gz")
 sha256sums=('612de79693f19f9ebd4b51efa4054d08b36d5780d2594bcdfa296259eb544ed1')
 
+# PRIVACY: the package installs the background daemon but never enables or
+# starts it.  There is no XDG autostart entry and the post-install hook only
+# applies the systemd preset, which says "disable".  Background tracking
+# starts when the user allows it on the application's first-run screen.
+
 package() {
   # The release tarball has no top-level directory; it contains the app bundle
   # plus the native helpers. Service, desktop, extension and helper-script
@@ -27,7 +32,8 @@ package() {
   # Core application bundle -> /opt/screenguard
   install -d "$pkgdir/opt/screenguard"
   cp -a screenguard screenguard-daemon data lib "$pkgdir/opt/screenguard/"
-  for helper in screenguard-watchdog screenguard-notify screenguard-killer; do
+  for helper in digiwelld digiwelld-session digiwelld-usage digiwelld-policy \
+                digiwelld-store screenguard-notify screenguard-killer cinnamon_focus; do
     [ -f "$srcdir/$helper" ] && install -Dm755 "$srcdir/$helper" "$pkgdir/opt/screenguard/$helper"
   done
 
@@ -36,23 +42,26 @@ package() {
 
   # Executable symlinks in PATH
   install -d "$pkgdir/usr/bin"
-  for bin in screenguard screenguard-daemon screenguard-watchdog screenguard-notify screenguard-killer; do
+  for bin in screenguard screenguard-daemon digiwelld digiwelld-session \
+             digiwelld-usage digiwelld-policy digiwelld-store \
+             screenguard-notify screenguard-killer cinnamon_focus; do
     [ -e "$pkgdir/opt/screenguard/$bin" ] && ln -s "/opt/screenguard/$bin" "$pkgdir/usr/bin/$bin"
   done
 
-  # systemd user service, preset, desktop file and autostart
+  # systemd user services and the preset.  The preset keeps both units
+  # disabled: background tracking is opt-in.
+  install -Dm644 "$repo_root/linux/digiwelld.service" "$pkgdir/usr/lib/systemd/user/digiwelld.service"
   install -Dm644 "$repo_root/linux/screenguard.service" "$pkgdir/usr/lib/systemd/user/screenguard.service"
   install -Dm644 "$repo_root/linux/50-screenguard.preset" "$pkgdir/usr/lib/systemd/user-preset/50-screenguard.preset"
   install -Dm644 "$repo_root/linux/screenguard.desktop" "$pkgdir/usr/share/applications/screenguard.desktop"
-  install -Dm644 "$repo_root/linux/screenguard-autostart.desktop" "$pkgdir/etc/xdg/autostart/screenguard-autostart.desktop"
   install -Dm644 "$repo_root/packaging/org.screenguard.ScreenGuard.appdata.xml" "$pkgdir/usr/share/metainfo/org.screenguard.ScreenGuard.appdata.xml"
 
   # Helper scripts
   install -Dm755 "$repo_root/bin/active_window_helper.py" "$pkgdir/usr/share/screenguard/active_window_helper.py"
-  install -Dm755 "$repo_root/tools/enable_fedora_a11y.sh" "$pkgdir/usr/share/screenguard/enable_fedora_a11y.sh"
+  install -Dm755 "$repo_root/tools/migrate.sh" "$pkgdir/usr/share/screenguard/migrate.sh"
 
   # GNOME Shell extension
   install -d "$pkgdir/usr/share/gnome-shell/extensions/screenguard@screenguard.app"
   install -Dm644 "$repo_root/extension/metadata.json" "$pkgdir/usr/share/gnome-shell/extensions/screenguard@screenguard.app/metadata.json"
-  install -Dm755 "$repo_root/extension/extension.js" "$pkgdir/usr/share/gnome-shell/extensions/screenguard@screenguard.app/extension.js"
+  install -Dm644 "$repo_root/extension/extension.js" "$pkgdir/usr/share/gnome-shell/extensions/screenguard@screenguard.app/extension.js"
 }

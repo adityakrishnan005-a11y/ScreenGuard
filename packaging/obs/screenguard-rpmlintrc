@@ -1,21 +1,30 @@
 # rpmlint exceptions for the ScreenGuard openSUSE package.
-# Every filter below is a documented, justified exception:
 #
-#  * filelist-forbidden-opt — ScreenGuard's Flutter bundle must self-locate its
-#    assets relative to the executable; an /opt install keeps that guarantee
-#    for all distros uniformly (Copr, .deb, Arch and this spec).
-addFilter("filelist-forbidden-opt")
+# OBS picks this file up automatically: rpmlint looks for "<spec>-rpmlintrc"
+# (and "*.rpmlintrc") in /usr/src/packages/SOURCES/, which is where the spec
+# and the other files of the package live.
 #
-#  * binary-or-shlib-defines-rpath — Flutter desktop bundles set RUNPATH
-#    $ORIGIN (app) and $ORIGIN/lib (engine .so) by design, so the bundled
-#    engine libraries next to the executable are found without ldconfig.
-addFilter("binary-or-shlib-defines-rpath")
+# Every filter below covers a finding in the *prebuilt* part of the package —
+# the Flutter GUI bundle that upstream ships as a binary, because neither
+# openSUSE nor any other distribution packages the Flutter SDK.  The parts
+# that the distribution builds itself (the digiwelld supervisor, the session,
+# usage, policy and store workers, the killer, the notifier and the Cinnamon
+# helper) are free of findings: they are compiled with -fPIE -pie and
+# stripped, and the package installs no Sentry key.
 #
-#  * missing-hash-section — Flutter's prebuilt libflutter_linux_gtk.so ships
-#    without a .hash/.gnu.hash section; upstream artifact, not fixable in
-#    packaging.
+#  * missing-hash-section / missing-gnu-hash-section — the Flutter engine
+#    (libflutter_linux_gtk.so) is linked with --hash-style=gnu and the AOT
+#    library (libapp.so) with --hash-style=sysv, so each has one kind of hash
+#    table and not the other.  Rebuilding them would need the Flutter SDK and
+#    the engine sources, which no distribution ships.
 addFilter("missing-hash-section")
 addFilter("missing-gnu-hash-section")
 #
-#  * dir-or-file-outside-snapshot — consequence of the /opt install above.
-addFilter("dir-or-file-outside-snapshot")
+#  * no-soname — libapp.so is the AOT snapshot of the Dart application, not a
+#    library anybody links against; it has no SONAME by design.
+addFilter("no-soname")
+#
+#  * position-independent-executable-suggested — the Flutter runner binary
+#    (screenguard) is built by the Flutter tool and is not a PIE.  Every
+#    binary the distribution builds itself is a PIE.
+addFilter("position-independent-executable-suggested")

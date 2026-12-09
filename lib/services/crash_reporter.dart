@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:screenguard/services/app_version.dart';
+import 'package:screenguard/services/telemetry_preferences.dart';
 
 /// Lightweight crash/error reporter and telemetry service for ScreenGuard.
 ///
@@ -18,15 +19,19 @@ class CrashReporter {
       'https://github.com/adityakrishnan005-a11y/screenguard';
   static const int _maxQueuedDays = 7;
 
-  // Sentry Configuration
-  static const String _sentryKey = '4898f3d5a159e8a898b548c1ad262ca6';
-  static const String _sentryHost = 'o4512252813115392.ingest.de.sentry.io';
-  static const String _sentryProjectId = '4512252819996752';
-  static const String _sentryEndpoint =
-      'https://$_sentryHost/api/$_sentryProjectId/store/';
+  // Sentry configuration arrives at build time, never from the source tree:
+  //   flutter build linux --release \
+  //     --dart-define=SCREENGUARD_SENTRY_KEY=... \
+  //     --dart-define=SCREENGUARD_SENTRY_ENDPOINT=...
+  // A build without the defines has nowhere to send anything. The key used to
+  // live here in plaintext, which made every downstream packager ship a
+  // developer's credential by accident.
+  static const String _sentryKey = TelemetryPreferences.sentryKey;
+  static const String _sentryEndpoint = TelemetryPreferences.sentryEndpoint;
 
   final String _dataDir;
   final String? _endpoint;
+  final String? _key;
   final String? _channelOverride;
   final DateTime Function() _clock;
   bool _pingInFlight = false;
@@ -34,12 +39,25 @@ class CrashReporter {
   CrashReporter({
     String? dataDir,
     String? endpoint,
+    String? key,
     String? channel,
     DateTime Function()? clock,
   })  : _dataDir = dataDir ?? _resolveDataDir(),
         _endpoint = endpoint,
+        _key = key,
         _channelOverride = channel,
         _clock = clock ?? DateTime.now;
+
+  /// The key actually used for a request. A build without the define has
+  /// none, and therefore sends nothing at all.
+  String get _effectiveKey => _key ?? _sentryKey;
+
+  /// The endpoint actually used for a request.
+  String get _effectiveEndpoint => _endpoint ?? _sentryEndpoint;
+
+  /// Whether this reporter can reach a Sentry endpoint at all.
+  bool get isConfigured =>
+      _effectiveKey.isNotEmpty && _effectiveEndpoint.isNotEmpty;
 
   static String _resolveDataDir() {
     final home = Platform.environment['HOME'];
@@ -56,25 +74,13 @@ class CrashReporter {
     return dir;
   }
 
-  File get _telemetryConfigFile => File('$_dataDir/telemetry.json');
-
   // ── Telemetry & Opt-in Config ─────────────────────────────────────────────
 
-  Map<String, dynamic> _readTelemetryConfig() {
-    try {
-      if (_telemetryConfigFile.existsSync()) {
-        final content = _telemetryConfigFile.readAsStringSync();
-        return jsonDecode(content) as Map<String, dynamic>;
-      }
-    } catch (_) {}
-    return {};
-  }
+  Map<String, dynamic> _readTelemetryConfig() =>
+      TelemetryPreferences.read(dataDir: _dataDir);
 
-  void _writeTelemetryConfig(Map<String, dynamic> config) {
-    try {
-      _telemetryConfigFile.writeAsStringSync(jsonEncode(config));
-    } catch (_) {}
-  }
+  void _writeTelemetryConfig(Map<String, dynamic> config) =>
+      TelemetryPreferences.write(config, dataDir: _dataDir);
 
   /// Read-modify-write helper so concurrent callers cannot overwrite each
   /// other's keys with a stale copy of the config.
@@ -87,13 +93,11 @@ class CrashReporter {
 
   /// Whether anonymous diagnostics (crash reports and the daily
   /// active-install ping) are enabled. Default: true (opt-out).
-  bool isReportingEnabled() {
-    final config = _readTelemetryConfig();
-    return (config['enabled'] as bool?) ?? true;
-  }
+  bool isReportingEnabled() => TelemetryPreferences.isEnabled(dataDir: _dataDir);
 
   /// Update user preference for anonymous diagnostics.
   void setReportingEnabled(bool enabled) {
+    TelemetryPreferences.setEnabled(enabled, dataDir: _dataDir);
     _updateTelemetryConfig((config) {
       config['enabled'] = enabled;
       if (!enabled) {
@@ -148,6 +152,10 @@ class CrashReporter {
     Map<String, String>? extraTags,
   }) async {
     if (!isReportingEnabled()) return false;
+    // A build without the Sentry defines has nowhere to send anything. This
+    // is the case for a distro package that deliberately ships without the
+    // developer's key: the toggle stays visible, but nothing leaves.
+    if (!isConfigured) return false;
 
     try {
       final client = HttpClient();
@@ -202,12 +210,12 @@ class CrashReporter {
           payload['extra'] = extra;
         }
 
-        final endpoint = _endpoint ?? _sentryEndpoint;
+        final endpoint = _effectiveEndpoint;
         final request = await client.postUrl(Uri.parse(endpoint));
         request.headers.set('Content-Type', 'application/json');
         request.headers.set(
           'X-Sentry-Auth',
-          'Sentry sentry_version=7, sentry_client=screenguard/$version, sentry_key=$_sentryKey',
+          'Sentry sentry_version=7, sentry_client=screenguard/$version, sentry_key=$_effectiveKey',
         );
 
         request.add(utf8.encode(jsonEncode(payload)));
@@ -239,6 +247,10 @@ class CrashReporter {
   Future<void> maybeSendDailyActivePing() async {
     if (_pingInFlight) return;
     if (!isReportingEnabled()) return;
+    // A build without an endpoint has nowhere to send a ping. Returning here
+    // keeps the outbox empty instead of queueing a day that can never be
+    // delivered.
+    if (!isConfigured) return;
     if (_buildChannel() == 'dev') return;
     if (_isCi()) return;
     if (Platform.environment['SCREENGUARD_NO_TELEMETRY'] == '1') return;
@@ -432,7 +444,8 @@ class CrashReporter {
 
   /// Record a crash/error event.
   ///
-  /// [source] identifies where the crash happened: 'daemon', 'gui', or 'watchdog'.
+  /// [source] identifies where the crash happened: 'daemon', 'gui', or
+  /// 'digiwelld' (with legacy 'watchdog' reports still readable).
   /// [error] is the error message or exception.toString().
   /// [stackTrace] is the stack trace string (truncated to 50 lines).
   /// [extra] is optional additional context.

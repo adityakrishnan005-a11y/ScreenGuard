@@ -3,13 +3,15 @@
 <img src="assets/icons/256x256/screenguard.png" alt="ScreenGuard logo" width="96"/>
 
 # ScreenGuard — Digital Wellbeing for Linux 🛡️
-**Modern Screen Time Tracking, Daily App Limits & Focus Mode for Wayland & X11**
+
+**Screen time, daily app limits and Focus Mode that live on *your* machine —
+no Electron, no account, no cloud, no root.**
 
 [![Version](https://img.shields.io/github/v/release/adityakrishnan005-a11y/ScreenGuard?display_name=tag&sort=semver&color=teal&label=latest%20release)](https://github.com/adityakrishnan005-a11y/ScreenGuard/releases/latest)
 [![License](https://img.shields.io/github/license/adityakrishnan005-a11y/ScreenGuard?color=teal)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/adityakrishnan005-a11y/ScreenGuard?color=teal)](https://github.com/adityakrishnan005-a11y/ScreenGuard/stargazers)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%C2%B7%20Wayland%20%C2%B7%20X11-teal)
-![Local](https://img.shields.io/badge/data-local%20only-teal)
+![Local](https://img.shields.io/badge/data-100%25%20local%20%C2%B7%20opt--in%20daemon-teal)
 
 <br/>
 
@@ -17,152 +19,314 @@
   <img src="https://launchnest.io/badge/screenguard-2.svg?variant=featured" alt="ScreenGuard on LaunchNest" width="220" height="56" />
 </a>
 
+<br/>
+
+**[Install](#installation)** · **[Screenshots](#screenshots)** · **[Architecture](#architecture)** · **[Build from source](#building-from-source-developers)**
+
 </div>
 
-**ScreenGuard** is an open-source, privacy-first desktop application built in Flutter for Linux. It brings active **Android-style Digital Wellbeing**, **Daily App Limit Lockouts**, and **Focus Mode Pomodoro Session Blocking** directly to the Linux desktop.
+---
 
-> **Desktop Environment & Display Server Support**
-> * **X11 Desktops**: Fully supported out-of-the-box across **ALL X11 desktop environments** (GNOME X11, KDE X11, XFCE, MATE, Cinnamon, LXQt, i3, Openbox, etc.).
-> * **Wayland Desktops**: Currently supported natively on **GNOME Wayland** (Fedora, Ubuntu, Debian, Arch GNOME) via the native ScreenGuard GNOME Shell Extension. *(Support for KDE Plasma Wayland and Hyprland/Sway is planned for upcoming releases).*
->
-> **Important for X11 Testing**: X11 window tracking and active window minimization are currently in **active community testing**. When filing an issue or bug report regarding X11, please attach **screenshot or video proof** along with your Desktop Environment name & version so the issue can be reproduced and resolved quickly.
+## Why another wellbeing app?
+
+You chose Linux because your computer should obey *you*. Your attention should
+get the same deal.
+
+macOS has Screen Time. Android has Digital Wellbeing. On the Linux desktop
+you had… a terminal and some willpower. ScreenGuard is built *for* Linux
+rather than ported to it: it speaks D-Bus and AF_UNIX, ships as native RPM /
+DEB / pacman / Nix packages, and never asks for `sudo` just to remember what
+you did today.
+
+Three promises, kept in code rather than in a privacy policy:
+
+* **Your data is a file you own.** One SQLite database in
+  `~/.local/share/screenguard/`. No sync, no account, no export-to-our-server.
+* **Nothing runs until you say so.** Distro packages ship the background
+  service *disabled*. The first-run screen asks for tracking before a single
+  byte of screen time is recorded — and the switch is yours to flip off later.
+* **Distro builds carry no telemetry key.** The crash-reporting key is a
+  build-time define, never in source. RPM/DEB/Arch/Nix builds are compiled
+  with `SG_TELEMETRY_DISABLED=1` and physically cannot transmit anything.
 
 ---
 
-## AI Transparency & Development Disclosure
+## Features
 
-In the spirit of open-source transparency and clear attribution, here is the exact breakdown of how AI tooling was utilized during the development of ScreenGuard:
+### 📊 Today — the number you actually needed to see
 
-* **Tooling & Models Used**: Assisted using Google's **Antigravity (AGY)** developer tools (free tier only), primarily utilizing lightweight Flash-tier models (Gemini Flash 3.5 early in development, moving to Gemini Flash 3.6 & 3.7).
-* **Architecture & System Design**: **Manual** — The application architecture, multi-process daemon model, SQLite schema, D-Bus interfaces, and Flutter Material 3 UI/UX were designed and structured manually.
-* **Core Codebase & Implementation**: **Manual** — All application logic (Flutter UI, background tracking daemon, GNOME Shell extension in GJS, X11 EWMH integration, and Pomodoro state machine) was written and developed by the author.
-* **Debugging & System Troubleshooting**: **AI-Assisted** — Used as a pair-programming assistant for diagnosing distro-specific Linux edge cases (e.g., SQLite dynamic loader fallback, Dart AOT stripping in `makepkg`, PulseAudio stream routing, and `systemd` user preset overrides).
-* **Packaging & CI/CD Automation**: **AI-Generated / Tool-Assisted** — Used to generate and automate distribution pipelines, specifically the signed custom Arch Linux repository setup (created as an interim solution due to AUR new user registration freeze), along with NFPM configs and Copr RPM spec files.
-* **Documentation**: **AI-Assisted** — Assisted in drafting, organizing, and formatting documentation, README structure, and release notes.
+A screen-time ring with your daily goal and colour thresholds, 30-day and
+yesterday deltas, an interactive week/day breakdown, and per-app drill-down.
+Pull down and the header lowers, the title enlarges, and the data refreshes
+silently — no spinner, ever.
 
----
+| Light | Dark |
+|---|---|
+| ![ScreenGuard Today — light theme](docs/assets/dashboard.png) | ![ScreenGuard Today — dark theme](docs/assets/dashboard_dark.png) |
 
-## Key Features
-
-### 1. Digital Wellbeing Dashboard
-* **Hero Overview Cards**: Instantly view Today's active screen time alongside past **30-Day cumulative totals** and daily averages.
-* **Interactive Weekly Bar Chart**: Visualizes screen time for each day of the week with human-friendly tooltips (`45m`, `1h 27m`).
-* **App Share Donut Chart**: Proportional breakdown of app usage with color-coded legends.
-* **Per-Day App Breakdown**: Shows every tracked application ordered by usage time with custom progress bars.
-
-![ScreenGuard Dashboard](docs/assets/dashboard.png)
-
-*Dashboard overview.*
+*Today — screen-time ring, delta badges, this-week bars and app share, in both
+themes. The dark capture shows the pull-down header expanded.*
 
 ---
 
-### 2. Week-by-Week Navigation & History Slider
-* **Multi-Week History**: Slide back week by week (`<` / `>`) to view previous weeks.
-* **Interactive Day Inspector**: Tap any bar in the chart to load that specific day's app breakdown (e.g. `Most Used Apps (Wednesday, Aug 12)`).
+### 🎯 Focus Modes & Profiles
 
-![Previous Week Navigation](docs/assets/week_history_prev.png)
-![Next Week Navigation](docs/assets/week_history_next.png)
+*Me time*, *Work time*, and whatever you invent — each with its own icon,
+duration, Pomodoro cycles and distraction blocklist. List or grid layout, a
+horizontally scrollable app picker with `<` / `>` arrows, and a strict
+auto-close option that closes (not just minimizes) a blocked app when it
+pokes its head up.
 
-*Week-by-week history navigation.*
+| Light | Dark |
+|---|---|
+| ![Focus Mode — light theme](docs/assets/focus_mode.png) | ![Focus Mode — dark theme](docs/assets/focus_mode_dark.png) |
+
+*Focus Mode — profile picker, Pomodoro ring, timer presets, and the searchable
+app blocklist with list/grid toggle.*
 
 ---
 
-### 3. Daily App Time Limits & Lockout Screen
-* **Custom & Preset Quotas**: Set daily limits per application using preset buttons (30m, 1h, 2h, 4h) or enter custom minute values.
-* **90% Warning Threshold**: Desktop notification alerts you when you reach 90% of your allotted app limit.
-* **100% Time's Up Lockout Screen**: When the daily limit is reached, ScreenGuard minimizes the active window and triggers a dedicated lockout overlay screen with options:
-  * **Add 15 Minutes** (Temporary extension)
-  * **Edit Limit**
-  * **Back to Dashboard**
+### 📈 Reports — because "browser: 4h" tells you nothing
+
+Category-wise breakdown from real `.desktop` `Categories=` metadata, period
+over period deltas, focus duration, app switches, unlocks and wakes,
+weekday/weekend averages, and a **time-of-day** rhythm chart. Tap a bar to
+open **Day Detail** for that specific day; tap a row to open that app's
+7-day history.
+
+| Light | Dark |
+|---|---|
+| ![Reports — light theme](docs/assets/reports.png) | ![Reports — dark theme](docs/assets/reports_dark.png) |
+
+*Reports — 7-day and 30-day trends, weighted category bars, daily screen time,
+time-of-day rhythm and most used apps, in both themes. (Day Detail is below.)*
+
+**Day Detail** — tap any day to open its full breakdown: total time, idle and
+app switches, weighted category bars with per-category app lists, and the most
+used apps with their 7-day history.
+
+| Light | Dark |
+|---|---|
+| ![Day Detail — light theme](docs/assets/day_detail.png) | ![Day Detail — dark theme](docs/assets/day_detail_dark.png) |
+
+*Day Detail — the full breakdown for a single day, in both themes.*
+
+![Per-app detail](docs/assets/app_detail.png)
+
+*Per-app page for LibreWolf.*
+
+---
+
+### 🎁 7-Day Wrap
+
+Every seven days since you installed ScreenGuard, a digest: average daily
+screen time (with the delta vs the previous Wrap), a bar graph, your
+**Top Category** with its three apps, peak usage times across all screen
+time and per category, and your three most used apps. When a cycle closes
+the daemon raises a notification whose **Open Wrap** action launches the
+app directly on that Wrap — weekly rhythm, no menu digging.
+
+| Light | Dark |
+|---|---|
+| ![7-Day Wrap — light theme](docs/assets/7day_wrap.png) | ![7-Day Wrap — dark theme](docs/assets/7day_wrap_dark.png) |
+
+*7-Day Wrap — average daily screen time, the weekly bar graph, Top Category
+with its three apps, and peak usage times.*
+
+| Light | Dark |
+|---|---|
+| ![7-Day Wrap detail — light theme](docs/assets/7day_wrap_detail.png) | ![7-Day Wrap detail — dark theme](docs/assets/7day_wrap_detail_dark.png) |
+
+*Scrolled further: peak usage hours across all screen time and per category,
+then the three most used apps with their 7-day trends.*
+
+---
+
+### ⏰ Daily limits & the lockout screen
+
+Preset quotas (30m / 1h / 2h / 4h) or custom minutes, a 90 % warning
+notification, and a 100 % lockout screen with **+1 Min**, **+15 Min**,
+**Edit Limit** and **Close App**. It minimizes the offending window and puts
+the choice back in your hands — the extension will not let an external
+process dismiss it, and there is no dashboard escape while the limit applies:
+either you grant yourself more time, or you close the app.
 
 ![Daily App Limit Dialog](docs/assets/app_limit_dialog.png)
 
-*Daily app limit lockout.*
+*Daily limit dialog — presets or custom minutes.*
 
 ---
 
-### 4. Focus Mode (Pomodoro Timer & Distraction Blocker)
-* **Animated Pomodoro Timer**: Preset sessions (`15m`, `25m`, `45m`, `60m`) with live circular countdown ring.
-* **Pomodoro Cycles & Breaks**: Configure focus/break cycles; the timer automatically switches between focus and break periods.
-* **Distraction Blocker**: Select distracting apps from a searchable app picker with grid or list layout. During an active focus session, ScreenGuard automatically minimizes blocked apps if opened.
-* **Strict Auto-Close (Optional)**: Optionally close blocked apps instead of minimizing them when they are opened during a focus session.
-* **Focus Statistics**: Tracks completed focus sessions per day.
+### 🖥️ Adaptive, native UI
 
-![Focus Mode](docs/assets/focus_mode.webp)
+Material 3, responsive: a side `NavigationRail` on wide screens and a bottom
+navigation bar on compact ones, with shared max-width content framing. Dark
+mode, keyboard-friendly, and it plays nicely with Blur My Shell instead of
+fighting it.
 
-*Focus Mode with app picker. Window transparency is done by Blur My Shell.*
+The layout is driven by width classes (compact / medium / expanded), not by a
+desktop check — so the same UI is already shaped for phones, tablets and TV
+screens, and is ready to be ported to mobile.
 
-![Distraction Blocker & Notification](docs/assets/focus_mode_blocker.png)
+![Adaptive navigation — compact bottom bar vs expanded side rail](docs/assets/adaptive_nav.png)
 
-*Distraction blocker & notification.*
-
----
-
-### 5. Settings & Controls
-* **General**: Theme mode, desktop notifications, sound effects, custom audio, and alert events.
-* **Limits & Pomodoro**: Pomodoro cycles, break duration, strict auto-close, and blocked-app handling.
-* **Diagnostics**: Daemon status and opt-out anonymous diagnostics.
-* **Updates**: Stable/beta channel, check frequency, and in-app update status.
-* **Data**: Local database size/session count, date-range deletion, specific-date deletion, and clear-all.
-
-> Window transparency in the screenshots below is done by the **Blur My Shell** GNOME extension, not by ScreenGuard.
-
-#### General
-![Settings — General](docs/assets/settings_general.webp)
-
-*Settings → General. Window transparency is done by Blur My Shell.*
-
-#### Limits & Pomodoro
-![Settings — Limits & Pomodoro](docs/assets/settings_limits_pomodoro.webp)
-
-*Settings → Limits & Pomodoro. Window transparency is done by Blur My Shell.*
-
-#### Diagnostics
-![Settings — Diagnostics](docs/assets/settings_diagnostics.webp)
-
-*Settings → Diagnostics. Window transparency is done by Blur My Shell.*
-
-#### Updates
-![Settings — Updates](docs/assets/settings_updates.webp)
-
-*Settings → Updates. Window transparency is done by Blur My Shell.*
-
-#### Data
-![Settings — Data](docs/assets/settings_data.webp)
-
-*Settings → Data. Window transparency is done by Blur My Shell.*
+*One Today screen, two window widths. Below 700 px the four destinations move
+to a bottom bar; from 1100 px up they become a labelled side rail with the app
+brand. In between, the rail collapses to icons. Same Flutter code, width-driven
+layout — ready to be ported to mobile.*
 
 ---
 
-### 6. 100% Private & Local Storage
-* Session logs are stored locally in SQLite (`~/.local/share/screenguard/usage.db`) in WAL journal mode.
-* Your screen-time data never leaves your computer. No cloud accounts and no third-party tracking.
-* Anonymous diagnostics are **opt-out**: crash traces and a once-daily active-install ping (random install ID, version, distro/desktop only). Disable them in **Settings → Diagnostics → Send Anonymous Diagnostics**.
+### 🔧 Daemon controls, without a terminal
+
+Modeled on **auto-cpufreq**: **Install daemon**, **Start / Stop / Restart**,
+**Stop old daemon**, and a service-only **Remove daemon** — all from
+**Settings → Diagnostics**. When the service is missing you get an error
+banner with a one-click **Install daemon** button; when an orphaned old
+daemon is still in memory the GUI detects it (`INCOMPATIBLE`) and offers
+**Stop old daemon**. Removing the daemon keeps the UI, the binaries and your
+history.
+
+![Settings — Diagnostics](docs/assets/settings_diagnostics.png)
+
+*Settings — Diagnostics: daemon state, autostart and anonymous diagnostics.*
+
+---
+
+### 🔒 Privacy, stated plainly
+
+* **Background tracking is opt-in.** The package preset is `disable`; the
+  first-run screen asks before anything is recorded.
+* **Local-only storage.** `usage.db` in WAL mode, on your disk — written by
+  exactly one process (`digiwelld-store`), readable over same-user-only
+  sockets (`0600` in a `0700` runtime dir, `SO_PEERCRED` checked per
+  connection).
+* **The UI cannot rewrite history.** The GUI has no write path of its own;
+  deletions happen only as explicit actions you trigger in
+  **Settings → Data**, routed to the store worker.
+* **Anonymous diagnostics are opt-out.** A random install ID, version,
+  distro/desktop and display server — no screen-time data, app names, window
+  titles, URLs, usernames or IP address. Off in **Settings → Diagnostics**.
+* **No key in your package.** Distro builds are compiled without a Sentry
+  endpoint; the toggle is visible but inert.
+
+---
+
+## Screenshots
+
+Every screen below is shown inline where it's described in
+[Features](#features) — Today, Focus Modes, Reports, Day Detail, the
+7-Day Wrap, limits and Diagnostics, in light and dark themes.
 
 ---
 
 ## Architecture
 
+ScreenGuard is a Flutter GUI plus a native background stack. The GUI never
+opens SQLite directly for writes; every read and write crosses one of five
+explicit domains over a local socket.
+
 ```mermaid
 graph TD
-    A[ScreenGuard Flutter GUI] -->|SQLite WAL| DB[(usage.db)]
-    B[screenguard-daemon] -->|SQLite WAL| DB
-    B -->|Poll active window| C{Display Server}
-    C -->|Wayland GNOME| D[GNOME Shell Extension D-Bus]
-    C -->|X11 Desktop| E[X11 EWMH xprop / xdotool]
-    B -->|Enforce Limits & Focus| F[Desktop Notification / Minimize Window]
+    subgraph GUI["Flutter GUI — screenguard"]
+        A[ScreenGuardApi] --> D[dispatch · system / usage / policy / tracking / storage]
+        D --> T[BrokerTransport · AF_UNIX]
+        T -.unreachable or D-version mismatch.-> F[read-only fallback]
+    end
+
+    T -->|"control.sock"| DD["digiwelld · C supervisor & front door"]
+    DD --> S["digiwelld-store · C<br/>single SQLite writer"]
+    DD --> P["digiwelld-policy · C<br/>limits, focus, settings"]
+    DD --> U["digiwelld-usage · C<br/>read-only analytics"]
+    DD --> SE["digiwelld-session · C<br/>crash-safe journal"]
+    DD --> DA["screenguard-daemon · Dart<br/>observe, enforce, schedule"]
+
+    S --> DB[("usage.db · SQLite WAL")]
+    DA --> N["screenguard-notify · C"]
+    DA --> K["screenguard-killer · C"]
+    DA --> X11["xprop / xdotool (X11)"]
+    DA <-->|"D-Bus"| EXT["GNOME Shell extension · GJS"]
 ```
 
-* **GUI App**: Built using Flutter & Material 3.
-* **Daemon (`screenguard-daemon`)**: Lightweight background service compiling to a single native binary. It is currently written in Dart; the v1.5 roadmap targets a behavior-preserving C port with the same SQLite schema and control interfaces.
-* **Extension (`screenguard@screenguard.app`)**: Native GNOME Shell Extension exporting active window title/class over D-Bus (`org.gnome.Shell.Extensions.ScreenGuard`).
-* **X11 Backend**: Standard EWMH `_NET_ACTIVE_WINDOW` query via `xprop` and window minimization via `xdotool`.
+| Piece | Job |
+|---|---|
+| `digiwelld` (C) | front door: `SO_PEERCRED` auth, domain routing, storage write-lock, child supervision, `system.*` |
+| `digiwelld-store` (C) | the single SQLite writer — no more `database is locked` |
+| `digiwelld-policy` (C) | app limits, focus profiles, settings; sole owner of the Pomodoro state machine |
+| `digiwelld-usage` (C) | read-only analytics + `.desktop` category scanner |
+| `digiwelld-session` (C) | crash-safe session journal, honest recovery gaps |
+| `screenguard-daemon` (Dart) | active-window observer and enforcer |
+| `screenguard-notify` / `screenguard-killer` (C) | notifications with click actions, window helpers |
+| GNOME Shell extension (GJS) | Wayland active-window source over D-Bus, with a caller gate |
+| GUI (Flutter) | `ScreenGuardApi` → domains → AF_UNIX, with a read-only fallback |
+
+**The wire protocol is one line of text and one line of JSON:**
+
+```
+request    <domain> <method> <payload>\n
+response   ok <payload>\n
+           err <reason>\n
+```
+
+```bash
+printf 'system compat\n' \
+  | socat -t2 - UNIX-CONNECT:"${XDG_RUNTIME_DIR:-/run/user/$UID}/screenguard/control.sock"
+# ok {"d_version":1}
+```
+
+### D-version (D1): one daemon, any UI
+
+> **The highlight of the 1.2 architecture:** the daemon and the UI are
+> versioned *separately*. `D1` is a protocol generation — not an app
+> release number, not a build hash.
+
+**Why it exists — no stale-daemon surprises.** Every binary answers
+`--d-version` and `system.compat`. `install.sh` refuses a bundle whose
+binaries disagree, `digiwelld` refuses to spawn a child with a mismatched
+D-version, and the GUI transport rejects a mismatched (or legacy) broker
+instead of guessing. A half-upgraded install therefore fails loudly and
+gets cleanly reinstalled/restarted, instead of the UI silently talking the
+wrong protocol to an old daemon and corrupting state.
+
+**What it unlocks — front-ends are interchangeable.** Because the gate is a
+version number, **any client that speaks `D1` works with any `D1` daemon**:
+today that's the Flutter GUI; tomorrow it can be a Waybar module, a GNOME
+Shell widget, a TUI or a CLI — written against `control.sock` without
+forking or rebuilding the daemon. The UI can be redesigned or replaced
+freely, and daemon internals can change freely, as long as `D` stays put.
+The full client contract is in
+[`docs/ARCHITECTURE.md` §6 and §13](docs/ARCHITECTURE.md).
+
+### C migration status
+
+Short version: **the data path is C; the observer is the last Dart piece.**
+
+| In C99 today | Still Dart / Flutter |
+|---|---|
+| `digiwelld` supervisor, `digiwelld-store`, `digiwelld-policy`, `digiwelld-usage`, `digiwelld-session`, `screenguard-notify`, `screenguard-killer`, `cinnamon_focus` | `screenguard-daemon` (active-window observer/enforcer) — a behaviour-preserving C port is the v1.5 goal; the GUI (Flutter, by design) |
+
+What it means: recording, storing and deciding (limits/Focus state) run in
+small, auditable C processes with per-process crash containment — no GC or
+JIT pauses in the data path — while the observer and UI can iterate fast
+without ever touching storage guarantees.
+
+**Desktop support:** GNOME Wayland (via the native Shell extension),
+Cinnamon on X11 **and** Wayland (focus read from muffin itself over D-Bus;
+window enforcement verbs are X11-only, so on Cinnamon Wayland tracking
+works while minimize/close report honestly unavailable), and every other
+X11 desktop (GNOME, KDE, XFCE, MATE, LXQt, i3, Openbox, …) through EWMH
+`xprop`/`xdotool`. KDE Plasma Wayland and Hyprland/Sway are on the
+roadmap.
+
+> 📖 The full deep dive — supervision policy, socket map, every domain and
+> method, the extension's caller gate, the storage model and how to write a
+> third-party client — lives in **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)**.
 
 ---
 
 ## Installation
 
-Choose your Linux distribution below. Simply copy and paste the commands into your terminal.
+Pick your distribution. Copy, paste, done.
 
 ### Ubuntu / Debian / Zorin OS / Linux Mint / Pop!_OS
 
@@ -189,24 +353,29 @@ sudo dnf install screenguard
 One-click install (pick your release on the page):
 [software.opensuse.org → screenguard](https://software.opensuse.org/download.html?project=home%3AAditya_K295&package=screenguard)
 
-Or via the terminal (Tumbleweed shown — swap `openSUSE_Tumbleweed` for `openSUSE_Leap_16.0` or `openSUSE_Leap_15.6` on Leap):
+Or via the terminal (Tumbleweed shown — swap `openSUSE_Tumbleweed` for
+`openSUSE_Leap_16.0` or `openSUSE_Leap_15.6` on Leap):
 ```bash
 sudo zypper addrepo https://download.opensuse.org/repositories/home:/Aditya_K295/openSUSE_Tumbleweed/home:Aditya_K295.repo
 sudo zypper refresh && sudo zypper install screenguard
 ```
-> Package builds are hosted on the [Open Build Service](https://build.opensuse.org/package/show/home:Aditya_K295/screenguard); a move into the official openSUSE distribution is planned.
+> Built on the [Open Build Service](https://build.opensuse.org/package/show/home:Aditya_K295/screenguard); a move into the official openSUSE distribution is planned.
 
 ### NixOS / Nix (nixpkgs)
 
-ScreenGuard is officially submitted to upstream nixpkgs ([PR #584824](https://github.com/NixOS/nixpkgs/pull/584824)). Until it merges, Nix users can test the package directly from the PR branch:
+ScreenGuard is officially submitted to upstream nixpkgs
+([PR #584824](https://github.com/NixOS/nixpkgs/pull/584824)). Until it
+merges, test the package directly from the PR branch:
 ```bash
 nix-shell -E 'let pkgs = import (fetchTarball "https://github.com/adityakrishnan005-a11y/nixpkgs/archive/screenguard.tar.gz") {}; in pkgs.screenguard'
 ```
-After merge: `nix profile install nixpkgs#screenguard` or `environment.systemPackages = [ pkgs.screenguard ];`.
+After merge: `nix profile install nixpkgs#screenguard` or
+`environment.systemPackages = [ pkgs.screenguard ];`.
 
 ### Arch Linux / Manjaro (custom repository)
 
-> The AUR package is coming soon (AUR account registration is temporarily suspended). Until then, use our signed custom repository:
+> The AUR package is coming soon (AUR account registration is temporarily
+> suspended). Until then, use our signed custom repository:
 
 ```bash
 # 1. Import & locally trust the signing key
@@ -223,134 +392,249 @@ sudo pacman-key --lsign-key 5E851C89E39A8FD573BF40EAEC671823CA28A37E
 sudo pacman -Sy && sudo pacman -S screenguard
 ```
 
+### Or grab a tarball
+
+```bash
+wget https://github.com/adityakrishnan005-a11y/ScreenGuard/releases/download/v1.1.2/screenguard-1.1.2-x86_64.tar.gz
+tar -xzf screenguard-1.1.2-x86_64.tar.gz && cd screenguard-1.1.2-x86_64
+./install.sh
+```
+
+> Beta builds (currently `v1.2.0-beta.2`, from the `beta` branch) live on the
+> [releases page](https://github.com/adityakrishnan005-a11y/ScreenGuard/releases).
+
 ---
 
 ## Getting Started
 
-1. **Launch ScreenGuard** from your applications menu (or run `screenguard` in a terminal).
-2. **Start the tracking daemon** (runs in the background and auto-starts on login):
-   ```bash
-   systemctl --user enable --now screenguard
-   systemctl --user status screenguard   # verify it is active
-   ```
-3. **GNOME Wayland — enable the Shell extension** so ScreenGuard can read the active window:
+1. **Launch ScreenGuard** from your applications menu (or run `screenguard`).
+2. **The first-run screen asks two questions, both yours:**
+   * **Background tracking** — install the daemon, start it now and at every
+     login, start it for this session only, or skip it entirely. Declining
+     means *no* background daemon is installed.
+   * **Privacy** — send anonymous diagnostics (on by default, one flag, off
+     whenever you like).
+3. **GNOME Wayland — the Shell extension.** ScreenGuard reads the active
+   window through its GNOME Shell extension. The app installs and enables it
+   for you the first time it needs one; to do it by hand:
    ```bash
    gnome-extensions enable screenguard@screenguard.app
    ```
-   - On **Debian/Ubuntu/Fedora** the package post-install step enables AT-SPI accessibility and copies the extension for you.
-   - On **Arch**, run `sudo /usr/share/screenguard/enable_fedora_a11y.sh` once, then enable the extension.
-4. Open the dashboard to set **daily app limits** and start a **Focus Mode** session.
+   Packages ship the extension under `/usr/share/gnome-shell/extensions/`
+   and leave it **disabled** until you (or the app) turn it on — nothing is
+   activated behind your back.
 
-> **X11 sessions (KDE X11, XFCE, etc.)**: tracking works out-of-the-box via `xprop`/`xdotool` (install `xdotool`, `xorg-xprop`, and optionally `xprintidle` for idle detection). Native Wayland on non-GNOME compositors is not yet supported — use an X11 session there.
+   **Sandboxed Flatpak apps** need AT-SPI access before they can be seen at
+   all; native apps need neither:
+   ```bash
+   flatpak override --user --talk-name=org.a11y.Bus \
+     --talk-name=org.a11y.atspi.Registry --talk-name=org.a11y.atspi
+   gsettings set org.gnome.desktop.interface toolkit-accessibility true
+   ```
+4. Set **daily app limits**, pick a **Focus Mode**, and let the ring tell you
+   how the day is going.
+
+You can redo the first-run screen any time from **Settings → Diagnostics →
+Show the first-run setup again**, and install or remove the daemon from the
+same tab.
+
+> **X11 sessions (KDE X11, XFCE, etc.)**: tracking works out of the box via
+> `xprop`/`xdotool` (install `xdotool`, `xorg-xprop`, and optionally
+> `xprintidle` for idle detection). Native Wayland on non-GNOME compositors
+> is not yet supported — use an X11 session there.
 
 ### Data & Privacy
 
-* All session data is stored **locally** in a SQLite database at `~/.local/share/screenguard/usage.db` (WAL mode). Screen-time data, app names, window titles, and URLs never leave your machine.
-* **Anonymous diagnostics are on by default and can be turned off.** ScreenGuard sends crash traces and one "active install" ping per day to Sentry. The ping contains a random install ID, the ScreenGuard version, distribution/desktop environment, display server, and build channel. Crash traces add the error message and stack trace. The payload contains no screen-time data, app names, window titles, URLs, file names, usernames, machine identifiers, or IP address. Sentry currently retains events for 30 days.
-* To disable diagnostics, turn off **Settings → Diagnostics → Send Anonymous Diagnostics**. Doing so stops both crash reports and the daily ping.
+* All session data is stored **locally** in `~/.local/share/screenguard/usage.db`
+  (WAL mode). Screen-time data, app names, window titles and URLs never leave
+  your machine.
+* **Anonymous diagnostics are opt-out.** ScreenGuard can send crash traces and
+  one active-install ping per day to Sentry. The ping contains a random
+  install ID, the ScreenGuard version, distribution/desktop environment,
+  display server and build channel. Crash traces add the error message and
+  stack trace. No screen-time data, app names, window titles, URLs, file
+  names, usernames, machine identifiers or IP address. Sentry retains events
+  for 30 days.
+* Distro packages are built with `SG_TELEMETRY_DISABLED=1`: no endpoint is
+  compiled in, so the toggle is visible but nothing can be transmitted.
+* To disable diagnostics, turn off **Settings → Diagnostics → Send Anonymous
+  Diagnostics**. That stops both crash reports and the daily ping.
 
 ---
 
 ## Building from Source (Developers)
 
-If you prefer to clone the repository and build the binaries yourself:
-
 ```bash
-# 1. Clone the repository
+# 1. Clone
 git clone https://github.com/adityakrishnan005-a11y/ScreenGuard.git
 cd ScreenGuard
 
-# 2. Install dependencies & build release bundle
-flutter pub get
-flutter build linux --release
+# 2. One command: Flutter bundle + Dart daemon + digiwelld + C workers
+FLUTTER_BIN="$HOME/flutter/bin/flutter" ./tools/build-and-install.sh
 
-# 3. Compile the background tracking daemon
-dart compile exe bin/daemon.dart -o build/linux/x64/release/bundle/screenguard-daemon
+# 3. Or do it by hand
+flutter pub get && flutter build linux --release
+cc -O2 -Wall -Wextra -o build/linux/x64/release/bundle/digiwelld src/digiwelld.c
+# … digiwelld-store, digiwelld-policy, digiwelld-usage, digiwelld-session,
+#    screenguard-notify, screenguard-killer (see tools/build-and-install.sh)
 
-# 4. (Optional) Create .deb and .rpm packages
-nfpm package -f packaging/nfpm.deb.yaml -t dist/screenguard_1.1.2_amd64.deb
-nfpm package -f packaging/nfpm.rpm.yaml -t dist/screenguard-1.1.2-1.x86_64.rpm
+# 4. A build that cannot transmit anything (what the distro packages use)
+SG_TELEMETRY_DISABLED=1 ./tools/build-and-install.sh
+
+# 5. Packaging
+./tools/build-source-tarball.sh                       # telemetry off by default
+nfpm package -f packaging/nfpm.deb.yaml -t dist/screenguard_1.2.0~beta2_amd64.deb
+nfpm package -f packaging/nfpm.rpm.yaml -t dist/screenguard-1.2.0~beta2-1.x86_64.rpm
 ```
+
+Tests: `flutter test` (includes the C-worker compatibility suites
+`compat_worker_test.dart`, `d_version_test.dart`, `policy_worker_test.dart`,
+`detailed_report_test.dart`, `wrap_and_focus_test.dart`,
+`ui_broker_smoke_test.dart`), and `tool/parity_probe.dart` for worker parity.
+
+Useful scripts:
+
+| Script | What it does |
+|---|---|
+| `tools/build-and-install.sh` | build everything and install locally |
+| `tools/migrate.sh` | reconcile an old install (`stop`, `untangle-user`, `adopt-package`) so orphaned processes cannot linger |
+| `tools/build-source-tarball.sh` | packaging tarball |
+| `tools/build-rpm-in-container.sh` | reproduce the Fedora/Copr build |
+| `tools/build-rpm-in-opensuse-container.sh` | reproduce the openSUSE/OBS build |
+| `tools/package-postinstall.sh` | distro post-install (migrate + preset only, never enables the daemon) |
 
 ---
 
 ## The ScreenGuard Suite — where this is going
 
-Every Linux user has felt it at some point: the desktop is *yours* in a way no other platform is — free, hackable, honest — and yet the day-to-day care stops there. On macOS and on phones, digital wellbeing is treated as a given; on Linux it barely exists.
+Every Linux user has felt it: the desktop is *yours* in a way no other
+platform is — free, hackable, honest — and yet the day-to-day care stops
+there. On macOS and on phones, digital wellbeing is treated as a given; on
+Linux it barely exists.
 
-ScreenGuard is the start of the answer: a wellbeing app built *for* Linux rather than ported to it — spoken to over D-Bus, backed by a kernel watchdog, and at home on GNOME and KDE on Wayland, and every major desktop on X11. But one app on one device is only step one. The screen-time story doesn't end when you close the laptop, so the suite grows beyond it:
+ScreenGuard is the start of the answer: a wellbeing app built *for* Linux
+rather than ported to it — spoken to over D-Bus, backed by a native
+supervisor, and at home on GNOME and KDE on Wayland and every major desktop
+on X11. But one app on one device is only step one:
 
-* **🐧 ScreenGuard for Linux** — the core, evolving here (the roadmap below).
-* **🤖 ScreenGuard for Android** — the pocket companion: same dashboard language, limits, and Focus Mode on your phone.
-* **📺 ScreenGuard for TV** — the living room: the same wellbeing ideas for Android TV, built for a remote and a five-foot distance.
+* **🐧 ScreenGuard for Linux** — the core, evolving here.
+* **🤖 ScreenGuard for Android** — the pocket companion: same dashboard
+  language, limits and Focus Mode on your phone.
+* **📺 ScreenGuard for TV** — the living room: the same ideas for Android TV,
+  built for a remote and a five-foot distance.
 
-One **openness line** nothing in the suite will ever cross: your data is yours — any syncing will be peer-over-network between your own devices, never with a cloud or an account.
+One **openness line** nothing in the suite will ever cross: your data is
+yours — any syncing will be peer-over-network between your own devices, never
+with a cloud or an account.
 
-This is a multi-year effort, and each app gets its own repository the moment it's real. The full story — the why, the pace, and how to help — lives in the **[ScreenGuard Suite wiki page](https://github.com/adityakrishnan005-a11y/ScreenGuard/wiki/The-ScreenGuard-Suite)**.
+The full story — the why, the pace, and how to help — lives in the
+**[ScreenGuard Suite wiki page](https://github.com/adityakrishnan005-a11y/ScreenGuard/wiki/The-ScreenGuard-Suite)**.
 
 ---
 
-## Roadmap & Future Enhancements
+## Roadmap
 
-The next two milestones are focused on depth rather than breadth:
+- **✅ v1.2 — Major UI/UX refresh** (`v1.2.0-beta.2`, `D-version D1`): the
+  Material 3 adaptive UI, Focus Modes, category-wise Reports, Day Detail,
+  7-Day Wrap, first-run consent, and the `digiwelld` C-worker architecture.
+- **v1.5 — C daemon port**: move the remaining observer/enforcer
+  (`screenguard-daemon`) to C against the Dart behavioural reference —
+  lower runtime overhead, same tracking, limits and Focus Mode behaviour.
 
-- **v1.2 — Major UI/UX Refresh**: A substantial pass over the interface and experience — clearer navigation, better accessibility, consistent visual polish, and fewer rough edges. Intentionally feature-light: the goal is to make what already exists feel better, not to add another long feature list.
-- **v1.5 — C Daemon Port**: Rewrite the background daemon in C, using the current Dart implementation as the behavioral reference. The goal is lower runtime overhead and fewer dependencies without changing tracking, limits or Focus Mode behavior.
+Planned but not yet assigned to a release:
 
-Beyond those milestones, the following feature work is planned but not yet assigned to a release:
-
-- **Browser Extension (Web Tracking)**: Track active browser tabs (YouTube, Reddit, Docs) separately instead of grouping all browsing under one browser app.
-- **Categorized App Group Limits**: Group multiple apps under a shared limit (e.g. limit all "Social Media" apps to 1h/day combined).
-- **KDE Plasma & Hyprland / Sway Support**: Native Wayland protocols (`wlr-foreign-toplevel-management`) for non-GNOME Wayland compositors.
-- **Data Export**: Export your historical screen time data to CSV or JSON formats for custom analysis.
-- **Weekly Digest Reports**: Generate automated PDF or Markdown summaries of weekly productivity trends.
-- **Strict Mode**: Optional hard lockouts that prevent adding extra extension time once a daily limit is reached.
+- **Browser extension (web tracking)** — track active browser tabs instead of
+  grouping all browsing under one browser app.
+- **Categorised app group limits** — e.g. all "Social Media" apps share 1h/day.
+- **KDE Plasma & Hyprland / Sway** — native Wayland protocols
+  (`wlr-foreign-toplevel-management`).
+- **Data export** — CSV/JSON for your own analysis.
+- **Weekly digest reports** — automated PDF/Markdown summaries.
+- **Strict mode** — hard lockouts that refuse extra time once a limit is hit.
 
 ---
 
 ## FAQ
 
 **Tracking shows "unknown" on GNOME / Wayland?**
-Ensure the ScreenGuard GNOME Shell extension is enabled (`gnome-extensions enable screenguard@screenguard.app`) and toolkit-accessibility is on. For sandboxed **Flatpak** apps, AT-SPI access must be granted — the Debian/Ubuntu/Fedora post-install script does this automatically, but if you installed via a method that skips post-install (e.g. Arch) or use user Flatpaks, re-run `sudo /usr/share/screenguard/enable_fedora_a11y.sh`.
+Ensure the ScreenGuard Shell extension is enabled
+(`gnome-extensions enable screenguard@screenguard.app`) and toolkit
+accessibility is on. For sandboxed **Flatpak** apps, AT-SPI access must be
+granted — use the two commands in
+[Getting Started](#getting-started), or run
+`tools/enable_fedora_a11y.sh` from a source checkout (it is no longer run
+by any package; it also enables the daemon, so opt in to background
+tracking first).
 
 **Nothing is tracked on KDE Plasma Wayland / Sway / Hyprland?**
-Native Wayland tracking is currently only available on **GNOME Wayland**. For KDE and other compositors, log into an **X11 session** (e.g. Plasma X11), where ScreenGuard tracks via `xprop`/`xdotool`.
+Native Wayland tracking is currently only available on **GNOME Wayland**.
+For KDE and other compositors, log into an **X11 session** (e.g. Plasma X11),
+where ScreenGuard tracks via `xprop`/`xdotool`.
 
 **The daemon isn't running.**
-Check `systemctl --user status screenguard`. If inactive, run `systemctl --user enable --now screenguard`. Note it requires an active graphical session (`graphical-session.target`), so it only starts once you're logged in.
+Check `systemctl --user status digiwelld`. If inactive, run
+`systemctl --user enable --now digiwelld.service` — or simply open
+**Settings → Diagnostics** and press **Install daemon** / **Start**. It
+requires an active graphical session (`graphical-session.target`), so it only
+starts once you are logged in.
 
 **How do I reset or move my data?**
-Stop the daemon (`systemctl --user stop screenguard`), then delete `~/.local/share/screenguard/usage.db*` and relaunch to start fresh.
+Stop the daemon (`systemctl --user stop digiwelld`), then delete
+`~/.local/share/screenguard/usage.db*` and relaunch to start fresh. The
+**Settings → Data** tab can also delete a date range or a single day without
+touching the file by hand.
 
 **How do I update ScreenGuard?**
-Use your package manager — APT, DNF (Copr), and the Arch repo all deliver updates. Or download the latest release asset from the [releases page](https://github.com/adityakrishnan005-a11y/ScreenGuard/releases).
+Use your package manager — APT, DNF (Copr), zypper (OBS) and the Arch repo
+all deliver updates. Or grab the latest asset from the
+[releases page](https://github.com/adityakrishnan005-a11y/ScreenGuard/releases).
 
 **Where do I report bugs?**
-Open a [GitHub Issue](https://github.com/adityakrishnan005-a11y/ScreenGuard/issues). For **X11** problems, please attach a screenshot/video and your desktop environment + version so we can reproduce it.
+Open a [GitHub Issue](https://github.com/adityakrishnan005-a11y/ScreenGuard/issues).
+For **X11** problems, please attach a screenshot/video and your desktop
+environment + version so we can reproduce it.
 
 ---
 
 ## Feedback 💬
 
-Users — on betas and stable releases — are the reason this project works, and I want to hear from you directly.
+Users — on betas and stable releases — are the reason this project works, and
+I want to hear from you directly.
 
-* **In the app** — *Settings → General → Send feedback* opens the feedback thread, where you can tell me what works and what does not.
-* **On GitHub** — [Discussions](https://github.com/adityakrishnan005-a11y/ScreenGuard/discussions) for questions, ideas and general feedback (start with the [feedback thread](https://github.com/adityakrishnan005-a11y/ScreenGuard/discussions/5)); [Issues](https://github.com/adityakrishnan005-a11y/ScreenGuard/issues) for bugs.
-* **Feedback requests** — when I need input on a specific decision, ScreenGuard downloads a small public file once a day and shows the request in the app. It is a read-only fetch of a static JSON file: no identifiers, no usage data, nothing leaves your machine except the app version in the request header. The notification can be turned off in *Settings → General*.
+* **In the app** — *Settings → General → Send feedback* opens the feedback
+  thread, where you can tell me what works and what does not.
+* **On GitHub** — [Discussions](https://github.com/adityakrishnan005-a11y/ScreenGuard/discussions)
+  for questions, ideas and general feedback (start with the
+  [feedback thread](https://github.com/adityakrishnan005-a11y/ScreenGuard/discussions/5));
+  [Issues](https://github.com/adityakrishnan005-a11y/ScreenGuard/issues) for bugs.
+* **Feedback requests** — when I need input on a specific decision,
+  ScreenGuard downloads a small public file once a day and shows the request
+  in the app. It is a read-only fetch of a static JSON file: no identifiers,
+  no usage data, nothing leaves your machine except the app version in the
+  request header. The notification can be turned off in *Settings → General*.
 
-> **Reporting a bug?** Please attach a screenshot or video and name your desktop environment and version — especially on X11, so the issue can be reproduced.
+> **Reporting a bug?** Please attach a screenshot or video and name your
+> desktop environment and version — especially on X11, so the issue can be
+> reproduced.
 
 ---
 
 ## Contributing
 
-Contributions are warmly welcomed! ScreenGuard is built by and for the Linux community.
+Contributions are warmly welcomed! ScreenGuard is built by and for the Linux
+community.
 
 Whether you want to:
-* **Report a bug** or suggest a feature via GitHub Issues *(for X11 issue reports, please attach screenshot or video proof along with your DE name and version)*.
-* **Help package ScreenGuard** for more distributions — openSUSE (OBS), NixOS (nixpkgs), or Gentoo (GURU).
+
+* **Report a bug** or suggest a feature via GitHub Issues *(for X11 issue
+  reports, please attach screenshot or video proof along with your DE name
+  and version)*.
+* **Help package ScreenGuard** for more distributions — openSUSE (OBS),
+  NixOS (nixpkgs), or Gentoo (GURU).
 * **Translate ScreenGuard** into new languages.
-* **Submit Code / PRs**: Check out open issues and submit a Pull Request!
+* **Write a client** on top of `control.sock` — see
+  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#13-writing-a-third-party-client).
+* **Submit code / PRs** — check the open issues and open a Pull Request.
 
 ### How to Contribute
 1. Fork the repository.
@@ -361,8 +645,40 @@ Whether you want to:
 
 ---
 
+## AI Transparency & Development Disclosure
+
+In the spirit of open-source transparency and clear attribution, here is the
+exact breakdown of how AI tooling was utilized during the development of
+ScreenGuard:
+
+* **Tooling & Models Used**: Assisted using Google's **Antigravity (AGY)**
+  developer tools (free tier only), primarily utilizing lightweight
+  Flash-tier models (Gemini Flash 3.5 early in development, moving to Gemini
+  Flash 3.6 & 3.7).
+* **Architecture & System Design**: **Manual** — The application
+  architecture, multi-process daemon model, SQLite schema, D-Bus interfaces,
+  and Flutter Material 3 UI/UX were designed and structured manually.
+* **Core Codebase & Implementation**: **Manual** — All application logic
+  (Flutter UI, background tracking daemon, GNOME Shell extension in GJS, X11
+  EWMH integration, and Pomodoro state machine) was written and developed by
+  the author.
+* **Debugging & System Troubleshooting**: **AI-Assisted** — Used as a
+  pair-programming assistant for diagnosing distro-specific Linux edge cases
+  (e.g., SQLite dynamic loader fallback, Dart AOT stripping in `makepkg`,
+  PulseAudio stream routing, and `systemd` user preset overrides).
+* **Packaging & CI/CD Automation**: **AI-Generated / Tool-Assisted** — Used
+  to generate and automate distribution pipelines, specifically the signed
+  custom Arch Linux repository setup (created as an interim solution due to
+  AUR new user registration freeze), along with NFPM configs and Copr RPM
+  spec files.
+* **Documentation**: **AI-Assisted** — Assisted in drafting, organizing, and
+  formatting documentation, README structure, and release notes.
+
+---
+
 ## License & Author
 
-**ScreenGuard** is created and maintained by **Aditya Krishnan** ([aditya.krishnan005@gmail.com](mailto:aditya.krishnan005@gmail.com)).
+**ScreenGuard** is created and maintained by **Aditya Krishnan**
+([aditya.krishnan005@gmail.com](mailto:aditya.krishnan005@gmail.com)).
 
 Distributed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
