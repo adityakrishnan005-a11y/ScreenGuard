@@ -214,10 +214,18 @@ class FocusScreenState extends State<FocusScreen> {
                   : _selectedDurationMinutes * 60);
           _isActive = true;
         } else {
-          final endTime = state['end_time_ms'] as int;
+          // A legacy/migrated row can carry a NULL end_time_ms; the old
+          // `as int` cast crashed the screen (DART-9). Fall back to the
+          // stored remaining time / selected duration.
+          final endTime = state['end_time_ms'] as int?;
           final now = DateTime.now().millisecondsSinceEpoch;
-          _remainingSeconds =
-              ((endTime - now) / 1000).ceil().clamp(0, 999999);
+          if (endTime != null) {
+            _remainingSeconds =
+                ((endTime - now) / 1000).ceil().clamp(0, 999999);
+          } else {
+            _remainingSeconds = (state['remaining_seconds'] as int?) ??
+                _selectedDurationMinutes * 60;
+          }
           _isActive = _remainingSeconds > 0;
         }
       } else {
@@ -266,7 +274,11 @@ class FocusScreenState extends State<FocusScreen> {
           });
           return;
         }
-        final endTime = state['end_time_ms'] as int;
+        final endTime = state['end_time_ms'] as int?;
+        if (endTime == null) {
+          _loadState();
+          return;
+        }
         final now = DateTime.now().millisecondsSinceEpoch;
         final diff = ((endTime - now) / 1000).ceil();
         if (diff <= 0) {
@@ -1514,7 +1526,11 @@ class _AppGridTile extends StatelessWidget {
       return letter();
     }
     if (AppIconService.isSvg(path)) {
-      return SvgPicture.file(File(path), fit: BoxFit.contain);
+      return SvgPicture.file(
+        File(path),
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => letter(),
+      );
     }
     return Image.file(
       File(path),

@@ -52,6 +52,9 @@ class AppListTile extends StatelessWidget {
             width: 36,
             height: 36,
             fit: BoxFit.cover,
+            // Theme SVGs without viewBox/width/height used to throw here and
+            // spam telemetry; fall back to the letter avatar instead.
+            errorBuilder: (_, __, ___) => _letterAvatar(color, initial),
           )
         : Image.file(
             File(path),

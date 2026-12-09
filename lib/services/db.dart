@@ -789,7 +789,8 @@ class DatabaseService {
   void pauseFocusSession() {
     final state = getActiveFocusState();
     if (state == null || (state['is_paused'] as int? ?? 0) == 1) return;
-    final endTime = state['end_time_ms'] as int;
+    final endTime = state['end_time_ms'] as int?;
+    if (endTime == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final remainingSec = ((endTime - now) / 1000).ceil().clamp(0, 999999);
     db.execute(
@@ -825,7 +826,10 @@ class DatabaseService {
     if (isPaused) {
       return state;
     }
-    final endTime = state['end_time_ms'] as int;
+    final endTime = state['end_time_ms'] as int?;
+    // NULL on a legacy row: hand the state back untouched and let callers
+    // fall back to remaining_seconds instead of crashing on the cast.
+    if (endTime == null) return state;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now >= endTime) {
       final isBreak = (state['is_break'] as int? ?? 0) == 1;

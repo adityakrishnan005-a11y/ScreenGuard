@@ -828,7 +828,11 @@ class _TodayAppGridTile extends StatelessWidget {
         );
     if (path == null) return letter();
     if (AppIconService.isSvg(path)) {
-      return SvgPicture.file(File(path), fit: BoxFit.contain);
+      return SvgPicture.file(
+        File(path),
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => letter(),
+      );
     }
     return Image.file(
       File(path),

@@ -274,7 +274,11 @@ class _AppAvatar extends StatelessWidget {
     if (path == null) {
       image = fallback;
     } else if (AppIconService.isSvg(path)) {
-      image = SvgPicture.file(File(path), fit: BoxFit.contain);
+      image = SvgPicture.file(
+        File(path),
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => fallback,
+      );
     } else {
       image = Image.file(
         File(path),
