@@ -910,7 +910,9 @@ static int ensure_schema(void) {
                 "WHERE app LIKE '%texteditor%' AND "
                 "(app_name = 'New Window' OR app_name IS NULL);");
     exec_ignore("DELETE FROM sessions WHERE app IN ('xfdesktop',"
-                "'nemo-desktop','plasmashell','gnome-shell','mutter');");
+                "'nemo-desktop','plasmashell','gnome-shell','mutter',"
+                "'xdg-desktop-portal','xdg-desktop-portal-gnome',"
+                "'xdg-desktop-portal-gtk','xdg-desktop-portal-kde');");
 
     sqlite3_stmt *st = NULL;
     if (db_prepare("DELETE FROM events WHERE at < ?;", &st) == 0) {

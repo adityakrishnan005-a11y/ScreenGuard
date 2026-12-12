@@ -77,8 +77,13 @@ class DatabaseService {
     _ensureSqliteLoaded();
     this.path = path ?? _resolvePath();
     db = sqlite3.open(this.path);
-    db.execute('PRAGMA journal_mode=WAL;');
+    // busy_timeout MUST come first: switching journal_mode needs the write
+    // lock, and without a timeout already set it fails instantly with
+    // SQLITE_BUSY (261) whenever the store worker holds the lock at daemon
+    // startup — the daemon then exits and the supervisor restarts it.
+    // (The C workers set busy_timeout before journal_mode for this reason.)
     db.execute('PRAGMA busy_timeout=5000;');
+    db.execute('PRAGMA journal_mode=WAL;');
     db.execute('PRAGMA synchronous=NORMAL;');
     db.execute('''
       CREATE TABLE IF NOT EXISTS sessions (
@@ -418,6 +423,13 @@ class DatabaseService {
     'plasmashell', // KDE Plasma shell
     'gnome-shell', // GNOME shell
     'mutter', // GNOME compositor
+    // Portal backend dialogs (screencast picker "Capture Input", file
+    // chooser "Open With"): real focused windows, but system UI, not app
+    // usage. Without this they accumulated ~1h of fake screen time.
+    'xdg-desktop-portal',
+    'xdg-desktop-portal-gnome',
+    'xdg-desktop-portal-gtk',
+    'xdg-desktop-portal-kde',
   ];
 
   static String get _excludedAppsFilter {

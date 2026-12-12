@@ -73,7 +73,9 @@
 #define MAX_LIMIT        2000
 #define DEFAULT_SHELLS   "'unknown','com.example.screenguard','screenguard'," \
                          "'xfdesktop','nemo-desktop','plasmashell'," \
-                         "'gnome-shell','mutter'"
+                         "'gnome-shell','mutter'," \
+                         "'xdg-desktop-portal','xdg-desktop-portal-gnome'," \
+                         "'xdg-desktop-portal-gtk','xdg-desktop-portal-kde'"
 
 /* Same filter as DatabaseService._excludedAppsFilter. Keep the two in sync:
  * a divergence here would silently change every total.
