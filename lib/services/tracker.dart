@@ -192,14 +192,20 @@ class Tracker {
               '[tracker] tick app=${w.app} idleMs=$idleMs isIdle=$isIdle');
         }
 
-        // Dynamic auto-recovery: If X11Backend keeps returning 'unknown' on boot,
-        // re-check if the Wayland session has become ready and switch automatically.
-        if (w.app == 'unknown' && _backend is X11Backend) {
+        // Dynamic auto-recovery: If the plain X11 backend keeps returning
+        // 'unknown' on boot, re-check if the Wayland session has become
+        // ready and switch automatically. NOTE: exact runtimeType matters —
+        // CinnamonBackend *extends* X11Backend, so `is X11Backend` would
+        // also match it and wrongly flip a healthy Cinnamon backend to the
+        // GNOME backend (which cannot work on Cinnamon: there is no GNOME
+        // Shell extension). Re-running _selectBackend() keeps the switch
+        // cinnamon-aware either way.
+        if (w.app == 'unknown' && _backend.runtimeType == X11Backend) {
           _consecutiveUnknownTicks++;
           if (_consecutiveUnknownTicks >= 5 && _isWaylandRunning()) {
             stderr.writeln(
-                '[tracker] Wayland session detected after boot. Switching backend to GnomeWaylandBackend.');
-            _backend = GnomeWaylandBackend();
+                '[tracker] Wayland session detected after boot. Re-selecting backend.');
+            _backend = _selectBackend();
             _consecutiveUnknownTicks = 0;
             _persist();
           }
